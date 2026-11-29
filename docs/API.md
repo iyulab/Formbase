@@ -1,7 +1,7 @@
 # HTTP API
 
-> The released version is **0.37.0**, and the documents that describe it are the tree at its tag —
-> open a file at `v0.37.0` to read the reference for what you can install today.
+> The released version is **0.38.0**, and the documents that describe it are the tree at its tag —
+> open a file at `v0.38.0` to read the reference for what you can install today.
 >
 > A `Since x.y.z` marker names a **Formbase** version. Statements about the MorphDB a deployment
 > runs against are written in prose, because that version moves on its own line.
@@ -424,8 +424,7 @@ source does not keep the history answers `501` `/problems/declaration-history-un
 in-memory, SQLite and PostgreSQL sources keep it.
 
 - **`type`** — `text`, `integer`, `decimal`, `boolean`, `timestamp`, `uuid`, `jsonb`, `date`.
-  *Since 0.38.0* the number and timestamp rules below hold: 0.37.0 rounds a number its column cannot hold and guesses
-  at looser date text.
+  Before 0.38.0 a number its column cannot hold was rounded and looser date text was guessed at.
   An `integer` takes a JSON number whose value is whole and fits 64 bits, however it is written —
   `100`, `1e2` and `100.0` are the same value, and a store that keeps the raw document may normalize one into
   another; `1.5`, or a number past 64 bits, is not read (the field is skipped), never rounded. A `decimal` takes a
@@ -618,7 +617,7 @@ without any document arriving — that is the shape axis of staleness, and the w
 show it. Run a projection when you want the table to match; a rebuild drops and refills the whole
 table, which is not a cost to spend on your behalf without being asked.
 
-**Nothing required is filled in for you.** *Since 0.38.0* (0.37.0 fills a missing member with its type's default). A request carries `tableName`, `declarationVersion` and `fields`; each
+**Nothing required is filled in for you.** (Before 0.38.0 a missing member was filled with its type's default.) A request carries `tableName`, `declarationVersion` and `fields`; each
 field its `name` and `type`; each relation its `name`, `kind`, `target` and `keyField`; a derivation its `kind`;
 a target its `formType` and `valueField`; an index its `fields` — the members the OpenAPI document marks required.
 Leaving one out, or sending `null` for it, is `400` `/problems/invalid-request`, and nothing is declared.
@@ -929,7 +928,7 @@ Formbase__Mcp__Enabled=true      # the door, at /mcp (Formbase__Mcp__Path)
 Formbase__Mcp__MaxRows=100       # the most rows (or documents) one query_records or list_documents call returns
 ```
 
-**Since 0.38.0.** `Formbase__Mcp__MaxRows` is between 1 and 1000 — the most one REST read of records or documents answers. A value outside
+`Formbase__Mcp__MaxRows` is between 1 and 1000 — the most one REST read of records or documents answers. A value outside
 that, or a path that does not start with `/`, is a configuration error: the host refuses to start, with the door on or off.
 
 It is the same host, not a second one: a request passes the access key and the namespace selection first, and the tools

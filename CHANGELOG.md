@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.38.0
+
+A minor that stops wrong values from being stored or matched without a word: a number is no longer rounded into a column or onto a
+filtered row, a timestamp is read only from text that writes the whole date, and a declaration that leaves out a required member is
+refused. Three **Breaking** entries below — the timestamp forms, the required members, and the `Formbase:Mcp:MaxRows` setting. A table
+built by an earlier version keeps the values it has until it is projected again. This release changes Formbase only: what the MorphDB
+`0.37.x` server does with a value sent to it directly is unchanged. Pairs with MorphDB `0.37.x`.
 
 ### Fixed
 
