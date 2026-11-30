@@ -19,6 +19,11 @@ public sealed class MorphDbNameRefusalLiveTests(MorphDbFixture fixture)
     [Theory]
     [InlineData("_starts_with_underscore")]
     [InlineData("_id")]
+    // The store keeps each table's project in a column of this name and refuses it as reserved, in any case.
+    // Before MorphDB 0.38.0 the exact name was answered as a duplicate (a conflict, read here as an outage)
+    // and another spelling of it created the table.
+    [InlineData("project_id")]
+    [InlineData("Project_ID")]
     public async Task A_field_name_the_store_refuses_is_a_refused_projection_not_an_outage(string field)
     {
         var store = new MorphDbProjectionStore(fixture.CreateClient());
