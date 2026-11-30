@@ -24,6 +24,8 @@ internal static class MorphDbPostgres
         ALTER DATABASE morphdb OWNER TO morph;
         CREATE ROLE morphdb_bypass NOLOGIN;
         GRANT morphdb_bypass TO morph;
+        CREATE ROLE morphdb_token NOLOGIN;
+        GRANT morphdb_token TO morph;
         """;
 
     public static PostgreSqlContainer Build(INetwork network) =>

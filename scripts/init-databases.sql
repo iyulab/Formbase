@@ -19,5 +19,11 @@ ALTER DATABASE morphdb OWNER TO morph;
 CREATE ROLE morphdb_bypass NOLOGIN;
 GRANT morphdb_bypass TO morph;
 
+-- The role MorphDB switches a request to when it was authenticated by a token. It owns no table, so
+-- PostgreSQL shows it only what a row-level security policy admits. A MorphDB that gives tokens a
+-- role of their own refuses to start without the membership; an earlier one ignores it.
+CREATE ROLE morphdb_token NOLOGIN;
+GRANT morphdb_token TO morph;
+
 CREATE ROLE formbase WITH LOGIN PASSWORD 'formbase';
 CREATE DATABASE formbase OWNER formbase;
