@@ -743,7 +743,7 @@ the field is named here with the document and the reason — fix the value in th
 again to fill it. It is counted neither in `skipped` (the row is there) nor in `absentFieldCounts`
 (the document did carry a value).
 
-Each entry in both lists says what happened in `kind`, from a closed set, so a caller can put it in its
+**Since 0.39.0** each entry in both lists says what happened in `kind`, from a closed set, so a caller can put it in its
 own words; `reason` is the same fact as an English sentence for whoever reads it as written, and its
 wording is not a contract.
 
@@ -804,6 +804,8 @@ watermarks alone cannot show the second one.
 ---
 
 ## What a projection skipped
+
+**Since 0.39.0** an entry also carries `kind`, `field` and `row`, as in the projection's own answer.
 
 ```http
 GET /formtypes/orders/projection/skips
