@@ -134,10 +134,10 @@ public sealed class IncrementalProjectionTests : IDisposable
         await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
         var recorded = (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken))!;
         // What a state written before skips carried keys reads back as.
-        await stores.State.SetProjectedAsync(Qc, recorded with { SkipsKeyed = false }, [], [], TestContext.Current.CancellationToken);
+        await stores.State.SetProjectedAsync(Qc, recorded with { SkipsCurrent = false }, [], [], TestContext.Current.CancellationToken);
 
         (await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).Mode.Should().Be(ProjectionMode.Rebuild);
-        (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken))!.SkipsKeyed.Should().BeTrue();
+        (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken))!.SkipsCurrent.Should().BeTrue();
     }
 
     [Fact]

@@ -59,8 +59,8 @@ public sealed class SqliteProjectionStateUpgradeTests : IDisposable
         using var database = new SqliteDatabase($"Data Source={_path}");
         var state = new SqliteProjectionState(database);
 
-        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(new ProjectionStamp(new Watermark(5), "qc", "fp-1", Verified: true, SkipsKeyed: false));
-        (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(new ProjectionSkip(DocumentId.From(OldSkipped), "old reason"));
+        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(new ProjectionStamp(new Watermark(5), "qc", "fp-1", Verified: true, SkipsCurrent: false));
+        (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(new ProjectionSkip(DocumentId.From(OldSkipped), Kind: null, "old reason"));
     }
 
     [Fact]
@@ -68,13 +68,59 @@ public sealed class SqliteProjectionStateUpgradeTests : IDisposable
     {
         using var database = new SqliteDatabase($"Data Source={_path}");
         var state = new SqliteProjectionState(database);
-        var keyed = new ProjectionSkip(DocumentId.New(), "keyed", RecordKey.Create("a"));
-        await state.SetProjectedAsync(Qc, new ProjectionStamp(new Watermark(6), "qc", "fp-1", SkipsKeyed: true), [keyed], [], TestContext.Current.CancellationToken);
+        var keyed = new ProjectionSkip(DocumentId.New(), ProjectionSkipKind.ValueNotConvertible, "keyed", RecordKey.Create("a"));
+        await state.SetProjectedAsync(Qc, new ProjectionStamp(new Watermark(6), "qc", "fp-1", SkipsCurrent: true), [keyed], [], TestContext.Current.CancellationToken);
 
-        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(6), new ProjectionStamp(new Watermark(8), "qc", "fp-1", SkipsKeyed: true), [RecordKey.Create("a")], [], [], [], TestContext.Current.CancellationToken);
+        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(6), new ProjectionStamp(new Watermark(8), "qc", "fp-1", SkipsCurrent: true), [RecordKey.Create("a")], [], [], [], TestContext.Current.CancellationToken);
 
         applied.Should().BeTrue();
         (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_keyed_run_recorded_before_kinds_reads_back_as_outdated_and_a_run_that_skipped_nothing_does_not()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"formbase-state-upgrade-{Guid.NewGuid():N}.db");
+        try
+        {
+            await using (var connection = new SqliteConnection($"Data Source={path}"))
+            {
+                await connection.OpenAsync(TestContext.Current.CancellationToken);
+                await using var command = connection.CreateCommand();
+                // The shape that kept record keys and no kinds: one run that skipped a document, one that
+                // emptied a field, one that dropped nothing.
+                command.CommandText =
+                    $$"""
+                    CREATE TABLE fb_projection_state (
+                        form_type TEXT PRIMARY KEY, watermark INTEGER NOT NULL, table_name TEXT NOT NULL,
+                        schema_fingerprint TEXT NOT NULL, verified INTEGER NOT NULL, skips_keyed INTEGER NOT NULL DEFAULT 0);
+                    CREATE TABLE fb_projection_skips (
+                        form_type TEXT NOT NULL, ordinal INTEGER NOT NULL, document_id TEXT NOT NULL, reason TEXT NOT NULL,
+                        record_key TEXT NULL, PRIMARY KEY (form_type, ordinal));
+                    CREATE TABLE fb_projection_field_skips (
+                        form_type TEXT NOT NULL, ordinal INTEGER NOT NULL, document_id TEXT NOT NULL, field TEXT NOT NULL,
+                        reason TEXT NOT NULL, record_key TEXT NULL, PRIMARY KEY (form_type, ordinal));
+                    INSERT INTO fb_projection_state VALUES ('qc', 5, 'qc', 'fp-1', 1, 1), ('work', 5, 'work', 'fp-1', 1, 1), ('clean', 5, 'clean', 'fp-1', 1, 1);
+                    INSERT INTO fb_projection_skips VALUES ('qc', 0, '{{OldSkipped:D}}', 'old reason', 'a');
+                    INSERT INTO fb_projection_field_skips VALUES ('work', 0, '{{OldSkipped:D}}', 'qty', 'old reason', NULL);
+                    """;
+                await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            using var database = new SqliteDatabase($"Data Source={path}");
+            var state = new SqliteProjectionState(database);
+
+            (await state.GetAsync(Qc, TestContext.Current.CancellationToken))!.SkipsCurrent.Should().BeFalse("its skip has no kind, so the next projection rebuilds");
+            (await state.GetAsync(FormTypeRef.Create("work"), TestContext.Current.CancellationToken))!.SkipsCurrent.Should().BeFalse("its field skip has no kind");
+            (await state.GetAsync(FormTypeRef.Create("clean"), TestContext.Current.CancellationToken))!.SkipsCurrent.Should().BeTrue("there is nothing to record again");
+            (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should()
+                .Equal(new ProjectionSkip(DocumentId.From(OldSkipped), Kind: null, "old reason", RecordKey.Create("a")));
+        }
+        finally
+        {
+            TemporarySqliteFile.ClearPool($"Data Source={path}");
+            File.Delete(path);
+        }
     }
 
     public void Dispose()

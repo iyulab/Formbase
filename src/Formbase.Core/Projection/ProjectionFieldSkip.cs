@@ -16,6 +16,13 @@ namespace Formbase.Core.Projection;
 /// </remarks>
 /// <param name="DocumentId">The document whose field was emptied; its row was projected.</param>
 /// <param name="Field">The projected column left empty.</param>
-/// <param name="Reason">Why the value could not be converted to the column's type.</param>
+/// <param name="Kind">
+/// What kind of failure emptied it — <see cref="ProjectionSkipKind.ValueNotConvertible"/> or
+/// <see cref="ProjectionSkipKind.DerivationFailed"/>. Null only for a skip a store recorded before kinds
+/// were kept, as on <see cref="ProjectionSkip.Kind"/>.
+/// </param>
+/// <param name="Reason">Why the value could not be converted to the column's type, in English.</param>
 /// <param name="Key">The record the document stood for, or null for a document that is a record of its own — as on <see cref="ProjectionSkip.Key"/>.</param>
-public sealed record ProjectionFieldSkip(DocumentId DocumentId, string Field, string Reason, RecordKey? Key = null);
+/// <param name="Row">In a repeated section's table, the position in the section (from 0) of the row whose box was emptied; null elsewhere.</param>
+public sealed record ProjectionFieldSkip(
+    DocumentId DocumentId, string Field, ProjectionSkipKind? Kind, string Reason, RecordKey? Key = null, int? Row = null);

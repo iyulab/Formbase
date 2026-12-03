@@ -2030,9 +2030,20 @@
           }
         }
       },
+      "SkipKindWire": {
+        "enum": [
+          "requiredFieldAbsent",
+          "requiredFieldNull",
+          "valueNotConvertible",
+          "derivationFailed",
+          "sectionUnreadable",
+          null
+        ]
+      },
       "SkippedDocumentResponse": {
         "required": [
           "documentId",
+          "kind",
           "reason"
         ],
         "type": "object",
@@ -2040,6 +2051,16 @@
           "documentId": {
             "type": "string",
             "format": "uuid"
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SkipKindWire"
+              }
+            ]
           },
           "reason": {
             "type": "string"
@@ -2049,6 +2070,21 @@
               "null",
               "string"
             ]
+          },
+          "field": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "row": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -2056,6 +2092,7 @@
         "required": [
           "documentId",
           "field",
+          "kind",
           "reason"
         ],
         "type": "object",
@@ -2067,6 +2104,16 @@
           "field": {
             "type": "string"
           },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SkipKindWire"
+              }
+            ]
+          },
           "reason": {
             "type": "string"
           },
@@ -2075,6 +2122,15 @@
               "null",
               "string"
             ]
+          },
+          "row": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },

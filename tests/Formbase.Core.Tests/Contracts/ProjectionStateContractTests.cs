@@ -15,6 +15,7 @@ public abstract class ProjectionStateContractTests
 
     private static readonly FormTypeRef Qc = FormTypeRef.Create("qc");
     private static readonly FormTypeRef Work = FormTypeRef.Create("work");
+    private const ProjectionSkipKind Mismatch = ProjectionSkipKind.ValueNotConvertible;
 
     private static ProjectionStamp Stamp(long watermark, string tableName = "qc", string fingerprint = "fp-1")
         => new(new Watermark(watermark), tableName, fingerprint);
@@ -250,9 +251,9 @@ public abstract class ProjectionStateContractTests
         outcomes.Count(won => won).Should().Be(1);
     }
 
-    private static ProjectionSkip Skip(string reason) => new(DocumentId.New(), reason);
+    private static ProjectionSkip Skip(string reason) => new(DocumentId.New(), Mismatch, reason);
 
-    private static ProjectionFieldSkip FieldSkip(string field, string reason) => new(DocumentId.New(), field, reason);
+    private static ProjectionFieldSkip FieldSkip(string field, string reason) => new(DocumentId.New(), field, Mismatch, reason);
 
     [Fact]
     public async Task An_unprojected_form_type_has_no_skips()
@@ -381,30 +382,54 @@ public abstract class ProjectionStateContractTests
     public async Task Skip_keys_and_the_keyed_flag_round_trip()
     {
         var state = CreateState();
-        var skips = new[] { new ProjectionSkip(DocumentId.New(), "keyed", K1), new ProjectionSkip(DocumentId.New(), "unkeyed") };
-        var fieldSkips = new[] { new ProjectionFieldSkip(DocumentId.New(), "amount", "keyed", K2) };
+        var skips = new[] { new ProjectionSkip(DocumentId.New(), Mismatch, "keyed", K1), new ProjectionSkip(DocumentId.New(), Mismatch, "unkeyed") };
+        var fieldSkips = new[] { new ProjectionFieldSkip(DocumentId.New(), "amount", Mismatch, "keyed", K2) };
 
-        await state.SetProjectedAsync(Qc, Stamp(7) with { SkipsKeyed = true }, skips, fieldSkips, TestContext.Current.CancellationToken);
+        await state.SetProjectedAsync(Qc, Stamp(7) with { SkipsCurrent = true }, skips, fieldSkips, TestContext.Current.CancellationToken);
 
-        (await state.GetAsync(Qc, TestContext.Current.CancellationToken))!.SkipsKeyed.Should().BeTrue();
+        (await state.GetAsync(Qc, TestContext.Current.CancellationToken))!.SkipsCurrent.Should().BeTrue();
         (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(skips);
         (await state.GetFieldSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(fieldSkips);
+    }
+
+    [Fact]
+    public async Task Skip_kinds_fields_and_rows_round_trip_recorded_and_appended()
+    {
+        var state = CreateState();
+        ProjectionSkip[] skips =
+        [
+            .. Enum.GetValues<ProjectionSkipKind>().Select((kind, i) => new ProjectionSkip(DocumentId.New(), kind, "r", K1, $"f{i}", i)),
+            new(DocumentId.New(), Kind: null, "recorded without a kind"),
+        ];
+        ProjectionFieldSkip[] fieldSkips =
+        [
+            new(DocumentId.New(), "amount", ProjectionSkipKind.DerivationFailed, "r", K2, 3),
+            new(DocumentId.New(), "amount", Kind: null, "recorded without a kind"),
+        ];
+        await state.SetProjectedAsync(Qc, Stamp(7) with { SkipsCurrent = true }, skips, fieldSkips, TestContext.Current.CancellationToken);
+        var added = new ProjectionSkip(DocumentId.New(), ProjectionSkipKind.SectionUnreadable, "appended", Field: "lines", Row: 2);
+        var addedField = new ProjectionFieldSkip(DocumentId.New(), "qty", Mismatch, "appended", Row: 0);
+
+        await state.ApplyProjectedDeltaAsync(Qc, new Watermark(7), Stamp(9) with { SkipsCurrent = true }, [], [], [added], [addedField], TestContext.Current.CancellationToken);
+
+        (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal([.. skips, added]);
+        (await state.GetFieldSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal([.. fieldSkips, addedField]);
     }
 
     [Fact]
     public async Task A_delta_withdraws_by_key_and_by_document_and_appends_after_the_rest_in_order()
     {
         var state = CreateState();
-        var (byKey, byDocument, kept) = (new ProjectionSkip(DocumentId.New(), "corrected later", K1), new ProjectionSkip(DocumentId.New(), "same document again"), new ProjectionSkip(DocumentId.New(), "kept", K2));
-        var keptField = new ProjectionFieldSkip(DocumentId.New(), "amount", "kept", K2);
-        await state.SetProjectedAsync(Qc, Stamp(7) with { SkipsKeyed = true }, [byKey, byDocument, kept], [new ProjectionFieldSkip(DocumentId.New(), "amount", "corrected later", K1), keptField], TestContext.Current.CancellationToken);
-        var (added1, added2) = (new ProjectionSkip(DocumentId.New(), "new 1", K1), new ProjectionSkip(DocumentId.New(), "new 2"));
-        var addedField = new ProjectionFieldSkip(DocumentId.New(), "amount", "new field");
+        var (byKey, byDocument, kept) = (new ProjectionSkip(DocumentId.New(), Mismatch, "corrected later", K1), new ProjectionSkip(DocumentId.New(), Mismatch, "same document again"), new ProjectionSkip(DocumentId.New(), Mismatch, "kept", K2));
+        var keptField = new ProjectionFieldSkip(DocumentId.New(), "amount", Mismatch, "kept", K2);
+        await state.SetProjectedAsync(Qc, Stamp(7) with { SkipsCurrent = true }, [byKey, byDocument, kept], [new ProjectionFieldSkip(DocumentId.New(), "amount", Mismatch, "corrected later", K1), keptField], TestContext.Current.CancellationToken);
+        var (added1, added2) = (new ProjectionSkip(DocumentId.New(), Mismatch, "new 1", K1), new ProjectionSkip(DocumentId.New(), Mismatch, "new 2"));
+        var addedField = new ProjectionFieldSkip(DocumentId.New(), "amount", Mismatch, "new field");
 
-        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(7), Stamp(12) with { SkipsKeyed = true }, [K1], [byDocument.DocumentId], [added1, added2], [addedField], TestContext.Current.CancellationToken);
+        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(7), Stamp(12) with { SkipsCurrent = true }, [K1], [byDocument.DocumentId], [added1, added2], [addedField], TestContext.Current.CancellationToken);
 
         applied.Should().BeTrue();
-        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(Stamp(12) with { SkipsKeyed = true });
+        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(Stamp(12) with { SkipsCurrent = true });
         (await state.GetSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(kept, added1, added2);
         (await state.GetFieldSkipsAsync(Qc, TestContext.Current.CancellationToken)).Should().Equal(keptField, addedField);
     }
@@ -413,10 +438,10 @@ public abstract class ProjectionStateContractTests
     public async Task A_delta_from_a_stamp_that_moved_changes_nothing()
     {
         var state = CreateState();
-        var skip = new ProjectionSkip(DocumentId.New(), "kept", K1);
+        var skip = new ProjectionSkip(DocumentId.New(), Mismatch, "kept", K1);
         await state.SetProjectedAsync(Qc, Stamp(9), [skip], [], TestContext.Current.CancellationToken);
 
-        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(7), Stamp(12), [K1], [], [new ProjectionSkip(DocumentId.New(), "new")], [], TestContext.Current.CancellationToken);
+        var applied = await state.ApplyProjectedDeltaAsync(Qc, new Watermark(7), Stamp(12), [K1], [], [new ProjectionSkip(DocumentId.New(), Mismatch, "new")], [], TestContext.Current.CancellationToken);
 
         applied.Should().BeFalse();
         (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(Stamp(9));
@@ -442,7 +467,7 @@ public abstract class ProjectionStateContractTests
     public async Task A_delta_touches_only_its_own_form_type()
     {
         var state = CreateState();
-        var other = new ProjectionSkip(DocumentId.New(), "other type", K1);
+        var other = new ProjectionSkip(DocumentId.New(), Mismatch, "other type", K1);
         await state.SetProjectedAsync(Qc, Stamp(7), [], [], TestContext.Current.CancellationToken);
         await state.SetProjectedAsync(Work, Stamp(7), [other], [], TestContext.Current.CancellationToken);
 

@@ -667,8 +667,8 @@ POST /formtypes/orders/projection
   "projected": true,
   "inserted": 2,
   "projectedWatermark": 12,
-  "skipped": [{ "documentId": "…", "reason": "…", "recordKey": "lot-7" }],
-  "skippedFields": [{ "documentId": "…", "field": "deadline", "reason": "…", "recordKey": null }],
+  "skipped": [{ "documentId": "…", "kind": "requiredFieldAbsent", "reason": "…", "recordKey": "lot-7", "field": "deadline", "row": null }],
+  "skippedFields": [{ "documentId": "…", "field": "receivedAt", "kind": "valueNotConvertible", "reason": "…", "recordKey": null, "row": null }],
   "absentFieldCounts": { "total": 1 },
   "unresolvedReferences": ["customerName"],
   "notProjectedReason": null,
@@ -743,6 +743,24 @@ the field is named here with the document and the reason — fix the value in th
 again to fill it. It is counted neither in `skipped` (the row is there) nor in `absentFieldCounts`
 (the document did carry a value).
 
+Each entry in both lists says what happened in `kind`, from a closed set, so a caller can put it in its
+own words; `reason` is the same fact as an English sentence for whoever reads it as written, and its
+wording is not a contract.
+
+| `kind` | What happened | In `skipped` | In `skippedFields` |
+|---|---|---|---|
+| `requiredFieldAbsent` | The document does not carry a required field | yes | |
+| `requiredFieldNull` | The document carries a required field as `null` | yes | |
+| `valueNotConvertible` | A value is there and the column's type cannot hold it | yes | yes |
+| `derivationFailed` | A computed field's source value cannot be computed from | yes | yes |
+| `sectionUnreadable` | A repeated section is not an array of rows | yes | |
+
+`field` names the column that could not be filled — for `sectionUnreadable`, the section field. In a
+repeated section's table, `row` is the position in the section (from 0) of the row concerned; it is
+`null` otherwise, and when a section is unreadable as a whole. `kind` (and with it `field` on a
+`skipped` entry) is `null` only for a skip recorded by a version before 0.39.0; the first projection
+after the upgrade rebuilds such a table and records them.
+
 ---
 
 ## Projection state
@@ -794,11 +812,11 @@ GET /formtypes/orders/projection/skips
 ```json
 {
   "skipped": [
-    { "documentId": "0f3c1e2a-1c4d-4e6a-9a11-2b7c9d0e4f55", "reason": "required field 'deadline' is absent from the document", "recordKey": "lot-7" }
+    { "documentId": "0f3c1e2a-1c4d-4e6a-9a11-2b7c9d0e4f55", "kind": "requiredFieldAbsent", "reason": "required field 'deadline' is absent from the document", "recordKey": "lot-7", "field": "deadline", "row": null }
   ],
   "count": 1,
   "skippedFields": [
-    { "documentId": "7a1d4b90-3e2f-4c88-b5d1-6f0e2a9c1b37", "field": "receivedAt", "reason": "field 'receivedAt' is not convertible to Timestamp", "recordKey": null }
+    { "documentId": "7a1d4b90-3e2f-4c88-b5d1-6f0e2a9c1b37", "field": "receivedAt", "kind": "valueNotConvertible", "reason": "field 'receivedAt' is not convertible to Timestamp", "recordKey": null, "row": null }
   ],
   "fieldCount": 1
 }

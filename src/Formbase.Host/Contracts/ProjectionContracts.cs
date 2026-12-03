@@ -95,15 +95,44 @@ public enum NotProjectedReasonWire
 }
 
 /// <param name="DocumentId">The document that was not mapped.</param>
-/// <param name="Reason">Why it could not be mapped into the declared shape.</param>
+/// <param name="Kind">
+/// What kind of failure kept it out. Null only for a skip recorded before kinds were kept; running the
+/// projection again records it.
+/// </param>
+/// <param name="Reason">Why it could not be mapped into the declared shape, in English.</param>
 /// <param name="RecordKey">The record the document stood for — the key it was sent under — or <see langword="null"/> for a document that is a record of its own.</param>
-public sealed record SkippedDocumentResponse(Guid DocumentId, string Reason, string? RecordKey = null);
+/// <param name="Field">The column that could not be filled, or the section field of a section that cannot be read; null when <paramref name="Kind"/> is.</param>
+/// <param name="Row">In a repeated section's table, the position in the section (from 0) of the row that kept the document out; otherwise null.</param>
+public sealed record SkippedDocumentResponse(
+    Guid DocumentId, SkipKindWire? Kind, string Reason, string? RecordKey = null, string? Field = null, int? Row = null);
 
 /// <param name="DocumentId">The document whose field was left empty; its row was projected.</param>
 /// <param name="Field">The projected column left empty.</param>
-/// <param name="Reason">Why the value could not be converted to the column's type.</param>
+/// <param name="Kind">What kind of failure emptied it; null only for a skip recorded before kinds were kept.</param>
+/// <param name="Reason">Why the value could not be converted to the column's type, in English.</param>
 /// <param name="RecordKey">The record the document stood for, or <see langword="null"/> for a document that is a record of its own.</param>
-public sealed record SkippedFieldResponse(Guid DocumentId, string Field, string Reason, string? RecordKey = null);
+/// <param name="Row">In a repeated section's table, the position in the section (from 0) of the row whose box was left empty; otherwise null.</param>
+public sealed record SkippedFieldResponse(
+    Guid DocumentId, string Field, SkipKindWire? Kind, string Reason, string? RecordKey = null, int? Row = null);
+
+/// <summary>What kept a document, or one field of it, out of a projection. The set is closed.</summary>
+public enum SkipKindWire
+{
+    /// <summary>A required field the document does not carry.</summary>
+    RequiredFieldAbsent,
+
+    /// <summary>A required field the document carries as null.</summary>
+    RequiredFieldNull,
+
+    /// <summary>A value that is there and that the column's type cannot hold.</summary>
+    ValueNotConvertible,
+
+    /// <summary>A computed field whose source value it cannot be computed from.</summary>
+    DerivationFailed,
+
+    /// <summary>A repeated section the document holds in a shape that cannot be read as rows.</summary>
+    SectionUnreadable,
+}
 
 /// <summary>
 /// What the last completed projection dropped. Unlike <see cref="LastRunResponse"/> — which is this
@@ -198,6 +227,16 @@ internal static class ProjectionStateWireMapping
     // engine, which is the case this mapping exists to catch, so the warning is refused here
     // deliberately. An out-of-range cast still fails, at the point of the cast's own mistake.
 #pragma warning disable CS8524
+    public static SkipKindWire ToWire(this ProjectionSkipKind kind) => kind switch
+    {
+        ProjectionSkipKind.RequiredFieldAbsent => SkipKindWire.RequiredFieldAbsent,
+        ProjectionSkipKind.RequiredFieldNull => SkipKindWire.RequiredFieldNull,
+        ProjectionSkipKind.ValueNotConvertible => SkipKindWire.ValueNotConvertible,
+        ProjectionSkipKind.DerivationFailed => SkipKindWire.DerivationFailed,
+        ProjectionSkipKind.SectionUnreadable => SkipKindWire.SectionUnreadable,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown skip kind."),
+    };
+
     public static ProjectionStateWire ToWire(this ProjectionState state) => state switch
     {
         ProjectionState.NotProjected => ProjectionStateWire.NotProjected,

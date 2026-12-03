@@ -299,6 +299,8 @@ public class ProjectorTests
         result.Skipped.Should().HaveCount(2);
         result.Skipped[0].Reason.Should().Contain("absent");
         result.Skipped[1].Reason.Should().Contain("null");
+        result.Skipped.Select(s => (s.Kind, s.Field, s.Row)).Should().Equal(
+            (ProjectionSkipKind.RequiredFieldAbsent, "lot", null), (ProjectionSkipKind.RequiredFieldNull, "lot", null));
     }
 
     [Fact]
@@ -331,6 +333,7 @@ public class ProjectorTests
         result.Inserted.Should().Be(1);
         result.Skipped.Should().HaveCount(2);
         result.Skipped.Should().AllSatisfy(s => s.Reason.Should().Contain("lot").And.Contain("Jsonb"));
+        result.Skipped.Should().AllSatisfy(s => (s.Kind, s.Field).Should().Be((ProjectionSkipKind.ValueNotConvertible, "lot")));
         var rows = await h.Store.QueryAsync(Table, QuerySpec.All, TestContext.Current.CancellationToken);
         rows.Should().ContainSingle().Which["lot"].Should().Be("L-4");
     }
@@ -401,6 +404,8 @@ public class ProjectorTests
         result.Skipped.Should().BeEmpty();
         var emptied = result.SkippedFields.Should().ContainSingle().Subject;
         emptied.Field.Should().Be("qty");
+        emptied.Kind.Should().Be(ProjectionSkipKind.ValueNotConvertible);
+        emptied.Row.Should().BeNull("the table is not a section's");
         emptied.Reason.Should().Contain("qty").And.Contain("Integer");
         result.AbsentFieldCounts.Should().BeEmpty("the document did carry a value — it was unconvertible, not absent");
 

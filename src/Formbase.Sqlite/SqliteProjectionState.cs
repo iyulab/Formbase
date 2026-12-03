@@ -34,6 +34,9 @@ public sealed class SqliteProjectionState : IProjectionState
             document_id TEXT    NOT NULL,
             reason      TEXT    NOT NULL,
             record_key  TEXT    NULL,
+            kind        TEXT    NULL,
+            field       TEXT    NULL,
+            section_row INTEGER NULL,
             PRIMARY KEY (form_type, ordinal)
         );
         CREATE TABLE IF NOT EXISTS fb_projection_field_skips (
@@ -43,6 +46,8 @@ public sealed class SqliteProjectionState : IProjectionState
             field       TEXT    NOT NULL,
             reason      TEXT    NOT NULL,
             record_key  TEXT    NULL,
+            kind        TEXT    NULL,
+            section_row INTEGER NULL,
             PRIMARY KEY (form_type, ordinal)
         );
         """;
@@ -156,7 +161,7 @@ public sealed class SqliteProjectionState : IProjectionState
                 write.Parameters.AddWithValue("$expectedTable", expected.TableName);
                 write.Parameters.AddWithValue("$expectedFingerprint", expected.SchemaFingerprint);
                 write.Parameters.AddWithValue("$expectedVerified", expected.Verified ? 1 : 0);
-                write.Parameters.AddWithValue("$expectedKeyed", expected.SkipsKeyed ? 1 : 0);
+                write.Parameters.AddWithValue("$expectedKeyed", expected.SkipsCurrent ? 1 : 0);
             }
 
             if (await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
@@ -272,7 +277,7 @@ public sealed class SqliteProjectionState : IProjectionState
         command.Parameters.AddWithValue("$table", stamp.TableName);
         command.Parameters.AddWithValue("$fingerprint", stamp.SchemaFingerprint);
         command.Parameters.AddWithValue("$verified", stamp.Verified ? 1 : 0);
-        command.Parameters.AddWithValue("$keyed", stamp.SkipsKeyed ? 1 : 0);
+        command.Parameters.AddWithValue("$keyed", stamp.SkipsCurrent ? 1 : 0);
     }
 
     private static async Task InsertSkipsAsync(
@@ -288,12 +293,15 @@ public sealed class SqliteProjectionState : IProjectionState
         {
             await using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
-            insert.CommandText = "INSERT INTO fb_projection_skips (form_type, ordinal, document_id, reason, record_key) VALUES ($type, $ordinal, $document, $reason, $key)";
+            insert.CommandText = "INSERT INTO fb_projection_skips (form_type, ordinal, document_id, reason, record_key, kind, field, section_row) VALUES ($type, $ordinal, $document, $reason, $key, $kind, $field, $row)";
             insert.Parameters.AddWithValue("$type", type.Value);
             var ordinal = insert.Parameters.AddWithValue("$ordinal", 0L);
             var document = insert.Parameters.AddWithValue("$document", string.Empty);
             var reason = insert.Parameters.AddWithValue("$reason", string.Empty);
             var key = insert.Parameters.AddWithValue("$key", DBNull.Value);
+            var kind = insert.Parameters.AddWithValue("$kind", DBNull.Value);
+            var field = insert.Parameters.AddWithValue("$field", DBNull.Value);
+            var row = insert.Parameters.AddWithValue("$row", DBNull.Value);
 
             for (var i = 0; i < skips.Count; i++)
             {
@@ -301,6 +309,9 @@ public sealed class SqliteProjectionState : IProjectionState
                 document.Value = skips[i].DocumentId.Value.ToString("D");
                 reason.Value = skips[i].Reason;
                 key.Value = (object?)skips[i].Key?.Value ?? DBNull.Value;
+                kind.Value = (object?)skips[i].Kind?.ToString() ?? DBNull.Value;
+                field.Value = (object?)skips[i].Field ?? DBNull.Value;
+                row.Value = (object?)skips[i].Row ?? DBNull.Value;
                 await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -309,13 +320,15 @@ public sealed class SqliteProjectionState : IProjectionState
         {
             await using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
-            insert.CommandText = "INSERT INTO fb_projection_field_skips (form_type, ordinal, document_id, field, reason, record_key) VALUES ($type, $ordinal, $document, $field, $reason, $key)";
+            insert.CommandText = "INSERT INTO fb_projection_field_skips (form_type, ordinal, document_id, field, reason, record_key, kind, section_row) VALUES ($type, $ordinal, $document, $field, $reason, $key, $kind, $row)";
             insert.Parameters.AddWithValue("$type", type.Value);
             var ordinal = insert.Parameters.AddWithValue("$ordinal", 0L);
             var document = insert.Parameters.AddWithValue("$document", string.Empty);
             var field = insert.Parameters.AddWithValue("$field", string.Empty);
             var reason = insert.Parameters.AddWithValue("$reason", string.Empty);
             var key = insert.Parameters.AddWithValue("$key", DBNull.Value);
+            var kind = insert.Parameters.AddWithValue("$kind", DBNull.Value);
+            var row = insert.Parameters.AddWithValue("$row", DBNull.Value);
 
             for (var i = 0; i < fieldSkips.Count; i++)
             {
@@ -324,6 +337,8 @@ public sealed class SqliteProjectionState : IProjectionState
                 field.Value = fieldSkips[i].Field;
                 reason.Value = fieldSkips[i].Reason;
                 key.Value = (object?)fieldSkips[i].Key?.Value ?? DBNull.Value;
+                kind.Value = (object?)fieldSkips[i].Kind?.ToString() ?? DBNull.Value;
+                row.Value = (object?)fieldSkips[i].Row ?? DBNull.Value;
                 await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -333,14 +348,16 @@ public sealed class SqliteProjectionState : IProjectionState
     {
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT document_id, reason, record_key FROM fb_projection_skips WHERE form_type = $type ORDER BY ordinal";
+        command.CommandText = "SELECT document_id, reason, record_key, kind, field, section_row FROM fb_projection_skips WHERE form_type = $type ORDER BY ordinal";
         command.Parameters.AddWithValue("$type", type.Value);
 
         var skips = new List<ProjectionSkip>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            skips.Add(new ProjectionSkip(DocumentId.From(Guid.Parse(reader.GetString(0))), reader.GetString(1), ReadKey(reader, 2)));
+            skips.Add(new ProjectionSkip(
+                DocumentId.From(Guid.Parse(reader.GetString(0))), ReadKind(reader, 3), reader.GetString(1), ReadKey(reader, 2),
+                reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         }
 
         return skips;
@@ -350,14 +367,16 @@ public sealed class SqliteProjectionState : IProjectionState
     {
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT document_id, field, reason, record_key FROM fb_projection_field_skips WHERE form_type = $type ORDER BY ordinal";
+        command.CommandText = "SELECT document_id, field, reason, record_key, kind, section_row FROM fb_projection_field_skips WHERE form_type = $type ORDER BY ordinal";
         command.Parameters.AddWithValue("$type", type.Value);
 
         var fieldSkips = new List<ProjectionFieldSkip>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            fieldSkips.Add(new ProjectionFieldSkip(DocumentId.From(Guid.Parse(reader.GetString(0))), reader.GetString(1), reader.GetString(2), ReadKey(reader, 3)));
+            fieldSkips.Add(new ProjectionFieldSkip(
+                DocumentId.From(Guid.Parse(reader.GetString(0))), reader.GetString(1), ReadKind(reader, 4), reader.GetString(2),
+                ReadKey(reader, 3), reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         }
 
         return fieldSkips;
@@ -390,10 +409,15 @@ public sealed class SqliteProjectionState : IProjectionState
     private static RecordKey? ReadKey(SqliteDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : RecordKey.Create(reader.GetString(ordinal));
 
+    // Stored by name. A name this version does not know reads as no kind, like a skip recorded without one.
+    private static ProjectionSkipKind? ReadKind(SqliteDataReader reader, int ordinal) =>
+        !reader.IsDBNull(ordinal) && Enum.TryParse<ProjectionSkipKind>(reader.GetString(ordinal), out var kind) ? kind : null;
+
     /// <summary>
-    /// Brings state tables created before skips carried record keys up to the current shape. A stamp
-    /// from then reads <see cref="ProjectionStamp.SkipsKeyed"/> false and its skips carry no key, so the
-    /// next projection rebuilds rather than bringing the table forward on skips it cannot attribute.
+    /// Brings state tables created by an earlier version up to the current shape. A stamp over skips
+    /// recorded without what a skip carries now reads <see cref="ProjectionStamp.SkipsCurrent"/> false
+    /// (the column <c>skips_keyed</c>, named for the first thing it stood for), so the next projection
+    /// rebuilds rather than bringing the table forward over them.
     /// </summary>
     private static async Task UpgradeAsync(SqliteConnection connection, SqliteTransaction transaction, CancellationToken cancellationToken)
     {
@@ -402,6 +426,11 @@ public sealed class SqliteProjectionState : IProjectionState
             ("fb_projection_state", "skips_keyed", "INTEGER NOT NULL DEFAULT 0"),
             ("fb_projection_skips", "record_key", "TEXT NULL"),
             ("fb_projection_field_skips", "record_key", "TEXT NULL"),
+            ("fb_projection_skips", "kind", "TEXT NULL"),
+            ("fb_projection_skips", "field", "TEXT NULL"),
+            ("fb_projection_skips", "section_row", "INTEGER NULL"),
+            ("fb_projection_field_skips", "kind", "TEXT NULL"),
+            ("fb_projection_field_skips", "section_row", "INTEGER NULL"),
         })
         {
             await using var info = connection.CreateCommand();
@@ -417,6 +446,17 @@ public sealed class SqliteProjectionState : IProjectionState
             alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}";
             await alter.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
+
+        await using var outdated = connection.CreateCommand();
+        outdated.Transaction = transaction;
+        outdated.CommandText =
+            """
+            UPDATE fb_projection_state SET skips_keyed = 0
+                WHERE skips_keyed = 1 AND (
+                    form_type IN (SELECT form_type FROM fb_projection_skips WHERE kind IS NULL)
+                    OR form_type IN (SELECT form_type FROM fb_projection_field_skips WHERE kind IS NULL))
+            """;
+        await outdated.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SqliteConnection> OpenAsync(CancellationToken cancellationToken)

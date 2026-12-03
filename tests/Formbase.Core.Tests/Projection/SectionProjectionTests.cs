@@ -165,10 +165,10 @@ public sealed class SectionProjectionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"order_no":"A-1","lines":"bolt"}""", "section 'lines' is a JSON string, not an array of rows")]
-    [InlineData("""{"order_no":"A-1","lines":[{"product":"bolt"},7]}""", "row 1 of section 'lines' is a JSON number, not an object")]
-    [InlineData("""[1,2]""", "the document is a JSON array, not an object")]
-    public async Task A_section_that_cannot_be_read_skips_the_parent_document(string json, string reason)
+    [InlineData("""{"order_no":"A-1","lines":"bolt"}""", "section 'lines' is a JSON string, not an array of rows", null)]
+    [InlineData("""{"order_no":"A-1","lines":[{"product":"bolt"},7]}""", "row 1 of section 'lines' is a JSON number, not an object", 1)]
+    [InlineData("""[1,2]""", "the document is a JSON array, not an object", null)]
+    public async Task A_section_that_cannot_be_read_skips_the_parent_document(string json, string reason, int? row)
     {
         var engine = InMemory();
         var id = await Append(engine, json);
@@ -176,7 +176,10 @@ public sealed class SectionProjectionTests : IDisposable
         var result = await engine.Projector.ProjectAsync(Line, TestContext.Current.CancellationToken);
 
         result.Inserted.Should().Be(0);
-        result.Skipped.Should().ContainSingle().Which.Should().Match<ProjectionSkip>(s => s.DocumentId == id && s.Reason.Contains(reason));
+        var skip = result.Skipped.Should().ContainSingle().Subject;
+        skip.DocumentId.Should().Be(id);
+        skip.Reason.Should().Contain(reason);
+        (skip.Kind, skip.Field, skip.Row).Should().Be((ProjectionSkipKind.SectionUnreadable, "lines", row));
     }
 
     [Fact]
@@ -193,6 +196,20 @@ public sealed class SectionProjectionTests : IDisposable
         skip.DocumentId.Should().Be(id);
         skip.Key.Should().Be(key);
         skip.Reason.Should().StartWith("row 1 of section 'lines': ").And.Contain("product");
+        (skip.Kind, skip.Field, skip.Row).Should().Be((ProjectionSkipKind.RequiredFieldAbsent, "product", 1));
+    }
+
+    [Fact]
+    public async Task A_box_emptied_in_a_section_row_names_the_row_it_is_in()
+    {
+        var engine = InMemory();
+        await Append(engine, """{"order_no":"A-1","lines":[{"product":"bolt","qty":3},{"product":"nut","qty":"many"}]}""");
+
+        var result = await engine.Projector.ProjectAsync(Line, TestContext.Current.CancellationToken);
+
+        result.Inserted.Should().Be(2);
+        var emptied = result.SkippedFields.Should().ContainSingle().Subject;
+        (emptied.Kind, emptied.Field, emptied.Row).Should().Be((ProjectionSkipKind.ValueNotConvertible, "qty", 1));
     }
 
     [Fact]

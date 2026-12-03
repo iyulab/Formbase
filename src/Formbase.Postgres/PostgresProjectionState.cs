@@ -82,6 +82,20 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
                 ADD COLUMN IF NOT EXISTS record_key text NULL;
             ALTER TABLE "{_bootstrap.Schema}".projection_field_skips
                 ADD COLUMN IF NOT EXISTS record_key text NULL;
+            -- What kind of failure each skip was, and where. A stamp over skips recorded without a kind
+            -- is marked as not current (skips_keyed, named for the first thing it stood for), so the next
+            -- projection rebuilds and records them; once it has, the statement finds nothing.
+            ALTER TABLE "{_bootstrap.Schema}".projection_skips
+                ADD COLUMN IF NOT EXISTS kind text NULL,
+                ADD COLUMN IF NOT EXISTS field text NULL,
+                ADD COLUMN IF NOT EXISTS section_row int NULL;
+            ALTER TABLE "{_bootstrap.Schema}".projection_field_skips
+                ADD COLUMN IF NOT EXISTS kind text NULL,
+                ADD COLUMN IF NOT EXISTS section_row int NULL;
+            UPDATE "{_bootstrap.Schema}".projection_state SET skips_keyed = false
+                WHERE skips_keyed AND (
+                    form_type IN (SELECT form_type FROM "{_bootstrap.Schema}".projection_skips WHERE kind IS NULL)
+                    OR form_type IN (SELECT form_type FROM "{_bootstrap.Schema}".projection_field_skips WHERE kind IS NULL));
             """;
     }
 
@@ -195,7 +209,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
                 write.Parameters.AddWithValue("expectedTable", expected.TableName);
                 write.Parameters.AddWithValue("expectedFingerprint", expected.SchemaFingerprint);
                 write.Parameters.AddWithValue("expectedVerified", expected.Verified);
-                write.Parameters.AddWithValue("expectedKeyed", expected.SkipsKeyed);
+                write.Parameters.AddWithValue("expectedKeyed", expected.SkipsCurrent);
             }
 
             if (await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
@@ -305,7 +319,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         command.Parameters.AddWithValue("table", stamp.TableName);
         command.Parameters.AddWithValue("fingerprint", stamp.SchemaFingerprint);
         command.Parameters.AddWithValue("verified", stamp.Verified);
-        command.Parameters.AddWithValue("keyed", stamp.SkipsKeyed);
+        command.Parameters.AddWithValue("keyed", stamp.SkipsCurrent);
         command.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = _clock.GetUtcNow() });
     }
 
@@ -325,7 +339,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         // document it read, so the row count here tracks the size of the intake, not the size of the
         // failure.
         await using var writer = await connection.BeginBinaryImportAsync(
-            $"""COPY "{_bootstrap.Schema}".projection_skips (form_type, ordinal, document_id, reason, record_key) FROM STDIN (FORMAT BINARY)""",
+            $"""COPY "{_bootstrap.Schema}".projection_skips (form_type, ordinal, document_id, reason, record_key, kind, field, section_row) FROM STDIN (FORMAT BINARY)""",
             cancellationToken).ConfigureAwait(false);
 
         for (var i = 0; i < skips.Count; i++)
@@ -336,6 +350,9 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
             await writer.WriteAsync(skips[i].DocumentId.Value, NpgsqlDbType.Uuid, cancellationToken).ConfigureAwait(false);
             await writer.WriteAsync(skips[i].Reason, NpgsqlDbType.Text, cancellationToken).ConfigureAwait(false);
             await WriteKeyAsync(writer, skips[i].Key, cancellationToken).ConfigureAwait(false);
+            await WriteTextAsync(writer, skips[i].Kind?.ToString(), cancellationToken).ConfigureAwait(false);
+            await WriteTextAsync(writer, skips[i].Field, cancellationToken).ConfigureAwait(false);
+            await WriteRowAsync(writer, skips[i].Row, cancellationToken).ConfigureAwait(false);
         }
 
         await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
@@ -356,7 +373,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         // Binary copy for the same reason as the skips: one badly typed optional column empties a
         // field in every row, so this tracks the intake's size too.
         await using var writer = await connection.BeginBinaryImportAsync(
-            $"""COPY "{_bootstrap.Schema}".projection_field_skips (form_type, ordinal, document_id, field, reason, record_key) FROM STDIN (FORMAT BINARY)""",
+            $"""COPY "{_bootstrap.Schema}".projection_field_skips (form_type, ordinal, document_id, field, reason, record_key, kind, section_row) FROM STDIN (FORMAT BINARY)""",
             cancellationToken).ConfigureAwait(false);
 
         for (var i = 0; i < fieldSkips.Count; i++)
@@ -368,14 +385,24 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
             await writer.WriteAsync(fieldSkips[i].Field, NpgsqlDbType.Text, cancellationToken).ConfigureAwait(false);
             await writer.WriteAsync(fieldSkips[i].Reason, NpgsqlDbType.Text, cancellationToken).ConfigureAwait(false);
             await WriteKeyAsync(writer, fieldSkips[i].Key, cancellationToken).ConfigureAwait(false);
+            await WriteTextAsync(writer, fieldSkips[i].Kind?.ToString(), cancellationToken).ConfigureAwait(false);
+            await WriteRowAsync(writer, fieldSkips[i].Row, cancellationToken).ConfigureAwait(false);
         }
 
         await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static Task WriteKeyAsync(NpgsqlBinaryImporter writer, RecordKey? key, CancellationToken cancellationToken) =>
-        key is { } k
-            ? writer.WriteAsync(k.Value, NpgsqlDbType.Text, cancellationToken)
+        WriteTextAsync(writer, key?.Value, cancellationToken);
+
+    private static Task WriteTextAsync(NpgsqlBinaryImporter writer, string? value, CancellationToken cancellationToken) =>
+        value is null
+            ? writer.WriteNullAsync(cancellationToken)
+            : writer.WriteAsync(value, NpgsqlDbType.Text, cancellationToken);
+
+    private static Task WriteRowAsync(NpgsqlBinaryImporter writer, int? row, CancellationToken cancellationToken) =>
+        row is { } position
+            ? writer.WriteAsync(position, NpgsqlDbType.Integer, cancellationToken)
             : writer.WriteNullAsync(cancellationToken);
 
     public async Task<IReadOnlyList<ProjectionSkip>> GetSkipsAsync(FormTypeRef type, CancellationToken cancellationToken = default)
@@ -385,7 +412,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             $"""
-            SELECT document_id, reason, record_key FROM "{_bootstrap.Schema}".projection_skips
+            SELECT document_id, reason, record_key, kind, field, section_row FROM "{_bootstrap.Schema}".projection_skips
                 WHERE form_type = @type
                 ORDER BY ordinal
             """,
@@ -396,7 +423,9 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            skips.Add(new ProjectionSkip(DocumentId.From(reader.GetGuid(0)), reader.GetString(1), ReadKey(reader, 2)));
+            skips.Add(new ProjectionSkip(
+                DocumentId.From(reader.GetGuid(0)), ReadKind(reader, 3), reader.GetString(1), ReadKey(reader, 2),
+                reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         }
 
         return skips;
@@ -409,7 +438,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             $"""
-            SELECT document_id, field, reason, record_key FROM "{_bootstrap.Schema}".projection_field_skips
+            SELECT document_id, field, reason, record_key, kind, section_row FROM "{_bootstrap.Schema}".projection_field_skips
                 WHERE form_type = @type
                 ORDER BY ordinal
             """,
@@ -420,7 +449,9 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            fieldSkips.Add(new ProjectionFieldSkip(DocumentId.From(reader.GetGuid(0)), reader.GetString(1), reader.GetString(2), ReadKey(reader, 3)));
+            fieldSkips.Add(new ProjectionFieldSkip(
+                DocumentId.From(reader.GetGuid(0)), reader.GetString(1), ReadKind(reader, 4), reader.GetString(2),
+                ReadKey(reader, 3), reader.IsDBNull(5) ? null : reader.GetInt32(5)));
         }
 
         return fieldSkips;
@@ -428,6 +459,10 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
 
     private static RecordKey? ReadKey(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : RecordKey.Create(reader.GetString(ordinal));
+
+    // Stored by name. A name this version does not know reads as no kind, like a skip recorded without one.
+    private static ProjectionSkipKind? ReadKind(NpgsqlDataReader reader, int ordinal) =>
+        !reader.IsDBNull(ordinal) && Enum.TryParse<ProjectionSkipKind>(reader.GetString(ordinal), out var kind) ? kind : null;
 
     public async Task ClearAsync(FormTypeRef type, CancellationToken cancellationToken = default)
     {

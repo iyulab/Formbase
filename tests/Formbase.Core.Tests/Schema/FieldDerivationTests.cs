@@ -88,7 +88,9 @@ public sealed class FieldDerivationTests
         await projector.ProjectAsync(Event, ct);
 
         (await store.QueryAsync("events", QuerySpec.All, ct)).Should().ContainSingle().Which["hour"].Should().BeNull();
-        (await state.GetFieldSkipsAsync(Event, ct)).Should().ContainSingle().Which.Reason.Should().Contain("whole number");
+        var emptied = (await state.GetFieldSkipsAsync(Event, ct)).Should().ContainSingle().Subject;
+        emptied.Kind.Should().Be(ProjectionSkipKind.DerivationFailed);
+        emptied.Reason.Should().Contain("whole number");
     }
 
     [Fact]

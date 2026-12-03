@@ -52,9 +52,11 @@ public static class SectionRows
             var isValue = item.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False;
             if (item.ValueKind != JsonValueKind.Object && !(isValue && section.ValueMember is not null))
             {
-                return SectionExpansion.Refused(section.ValueMember is null && isValue
-                    ? $"row {position} of section '{section.SectionField}' is a JSON {Kind(item)}, not an object — a section of values declares one field beside its key"
-                    : $"row {position} of section '{section.SectionField}' is a JSON {Kind(item)}, not an object{(section.ValueMember is null ? string.Empty : " or a value")}");
+                return SectionExpansion.Refused(
+                    section.ValueMember is null && isValue
+                        ? $"row {position} of section '{section.SectionField}' is a JSON {Kind(item)}, not an object — a section of values declares one field beside its key"
+                        : $"row {position} of section '{section.SectionField}' is a JSON {Kind(item)}, not an object{(section.ValueMember is null ? string.Empty : " or a value")}",
+                    position);
             }
 
             rows.Add(new SectionRow(position, $"{parentRecord}/{position}", WithKey(item, section, key, parentRecord), $"{parent.Id.Value:D}/{position}"));
@@ -134,7 +136,10 @@ public sealed record SectionExpansion(IReadOnlyList<SectionRow> Rows, string? Re
 {
     internal static SectionExpansion Absent { get; } = new([], null, IsAbsent: true);
 
-    internal static SectionExpansion Refused(string reason) => new([], reason);
+    /// <summary>The position of the item that made the section unreadable, or null when it is not one item's doing.</summary>
+    public int? RefusedRow { get; init; }
+
+    internal static SectionExpansion Refused(string reason, int? row = null) => new([], reason) { RefusedRow = row };
 }
 
 /// <summary>One row of a repeated section.</summary>

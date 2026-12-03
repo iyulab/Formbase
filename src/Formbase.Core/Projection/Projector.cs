@@ -111,7 +111,7 @@ public sealed class Projector : IProjector
     /// </summary>
     private async Task<bool> CanBringForwardAsync(ProjectionStamp stamp, TableSchema schema, Watermark rawHead, CancellationToken cancellationToken) =>
         stamp.Verified
-        && stamp.SkipsKeyed
+        && stamp.SkipsCurrent
         && stamp.TableName == schema.TableName
         && stamp.SchemaFingerprint == ProjectedShape.Fingerprint(schema)
         && stamp.Watermark <= rawHead
@@ -238,11 +238,11 @@ public sealed class Projector : IProjector
     /// <summary>
     /// The stamp fingerprints the projected shape of the *proposed* schema (<see cref="ProjectedShape"/>):
     /// status evaluation compares it against the proposer's current output, which never carries the
-    /// system columns, so they are folded in by the same function on both sides. Its skips always
-    /// carry their record keys now, so a later run can bring it forward.
+    /// system columns, so they are folded in by the same function on both sides. Its skips are written
+    /// as this version writes them, so a later run can bring it forward.
     /// </summary>
     private static ProjectionStamp StampFor(TableSchema schema, Watermark rawHead) =>
-        new(rawHead, schema.TableName, ProjectedShape.Fingerprint(schema), Verified: true, SkipsKeyed: true);
+        new(rawHead, schema.TableName, ProjectedShape.Fingerprint(schema), Verified: true, SkipsCurrent: true);
 
     /// <summary>The documents after <paramref name="after"/> up to this run's snapshot of the head.</summary>
     private async Task<List<StoredDocument>> ReadAsync(FormTypeRef type, Watermark after, Watermark rawHead, CancellationToken cancellationToken)
@@ -342,7 +342,8 @@ public sealed class Projector : IProjector
             var expansion = SectionRows.Expand(document, section);
             if (expansion.Refusal is { } refusal)
             {
-                mapped.Skips.Add(new ProjectionSkip(document.Id, refusal, document.Key));
+                mapped.Skips.Add(new ProjectionSkip(
+                    document.Id, ProjectionSkipKind.SectionUnreadable, refusal, document.Key, section.SectionField, expansion.RefusedRow));
                 continue;
             }
 
@@ -364,7 +365,7 @@ public sealed class Projector : IProjector
 
     private static void MapOne(Mapped mapped, TableSchema schema, StoredDocument document, System.Text.Json.JsonElement root, string record, int? row, string? reasonPrefix, DeclaredColumns declared)
     {
-        if (DocumentMapper.TryMap(document, root, record, row, schema.Columns, out var mappedRow, out var absentFields, out var emptied, out var reason))
+        if (DocumentMapper.TryMap(document, root, record, row, schema.Columns, out var mappedRow, out var absentFields, out var emptied, out var skip))
         {
             mapped.Rows.Add(mappedRow);
             mapped.FieldSkips.AddRange(emptied);
@@ -377,7 +378,7 @@ public sealed class Projector : IProjector
         }
         else
         {
-            mapped.Skips.Add(new ProjectionSkip(document.Id, reasonPrefix + reason, document.Key));
+            mapped.Skips.Add(skip! with { Reason = reasonPrefix + skip.Reason });
         }
     }
 

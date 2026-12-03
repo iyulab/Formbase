@@ -147,7 +147,7 @@ public class ProjectionResultTests
     [Fact]
     public void Completed_reports_counts_and_watermark()
     {
-        var skips = new[] { new ProjectionSkip(DocumentId.New(), "unmappable") };
+        var skips = new[] { new ProjectionSkip(DocumentId.New(), ProjectionSkipKind.ValueNotConvertible, "unmappable") };
         var absences = new Dictionary<string, int> { ["qty"] = 3 };
         var result = ProjectionResult.Completed(inserted: 9, skipped: skips, skippedFields: [], absentFieldCounts: absences, unresolvedReferences: [], watermark: new Watermark(9));
 

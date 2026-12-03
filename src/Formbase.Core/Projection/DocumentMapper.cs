@@ -21,7 +21,7 @@ internal static class DocumentMapper
         out IReadOnlyDictionary<string, object?> row,
         out IReadOnlyList<string> absentFields,
         out IReadOnlyList<ProjectionFieldSkip> fieldSkips,
-        out string reason) =>
+        out ProjectionSkip? skip) =>
         // Only a standing record reaches here (RecordFold drops retirements), so a body is always present.
         TryMap(
             document,
@@ -32,7 +32,7 @@ internal static class DocumentMapper
             out row,
             out absentFields,
             out fieldSkips,
-            out reason);
+            out skip);
 
     /// <summary>
     /// Maps <paramref name="root"/> — a document's body, or a row cut out of it (<see cref="SectionRows"/>)
@@ -50,7 +50,7 @@ internal static class DocumentMapper
         out IReadOnlyDictionary<string, object?> row,
         out IReadOnlyList<string> absentFields,
         out IReadOnlyList<ProjectionFieldSkip> fieldSkips,
-        out string reason)
+        out ProjectionSkip? skip)
     {
         var mapped = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -68,17 +68,18 @@ internal static class DocumentMapper
         List<ProjectionFieldSkip>? emptied = null;
         foreach (var column in domainColumns)
         {
-            if (!TryConvert(root, column, out var value, out var fieldAbsent, out var unconvertible, out reason))
+            if (!TryConvert(root, column, out var value, out var fieldAbsent, out var emptiedBox, out var kind, out var reason))
             {
                 row = mapped;
                 absentFields = [];
                 fieldSkips = [];
+                skip = new ProjectionSkip(document.Id, kind, reason, document.Key, column.Name, sectionRow);
                 return false;
             }
 
-            if (unconvertible is not null)
+            if (emptiedBox)
             {
-                (emptied ??= []).Add(new ProjectionFieldSkip(document.Id, column.Name, unconvertible, document.Key));
+                (emptied ??= []).Add(new ProjectionFieldSkip(document.Id, column.Name, kind, reason, document.Key, sectionRow));
             }
 
             if (fieldAbsent)
@@ -92,25 +93,27 @@ internal static class DocumentMapper
         row = mapped;
         absentFields = absent ?? (IReadOnlyList<string>)[];
         fieldSkips = emptied ?? (IReadOnlyList<ProjectionFieldSkip>)[];
-        reason = string.Empty;
+        skip = null;
         return true;
     }
 
     /// <summary>
     /// Converts one field. Returns false only when the document cannot be mapped at all; a present
     /// value an optional column cannot hold returns true with a null value and
-    /// <paramref name="unconvertible"/> set to why.
+    /// <paramref name="emptied"/> set. <paramref name="kind"/> and <paramref name="reason"/> say why in
+    /// both cases, and mean nothing otherwise.
     /// </summary>
     private static bool TryConvert(
         JsonElement root,
         ColumnDef column,
         out object? value,
         out bool absent,
-        out string? unconvertible,
+        out bool emptied,
+        out ProjectionSkipKind kind,
         out string reason)
     {
-        unconvertible = null;
-        if (TryConvertValue(root, column, out value, out absent, out reason))
+        emptied = false;
+        if (TryConvertValue(root, column, out value, out absent, out kind, out reason))
         {
             return true;
         }
@@ -123,14 +126,16 @@ internal static class DocumentMapper
             return false;
         }
 
-        unconvertible = reason;
-        reason = string.Empty;
+        emptied = true;
         value = null;
         return true;
     }
 
-    private static bool TryConvertValue(JsonElement root, ColumnDef column, out object? value, out bool absent, out string reason)
+    private static bool TryConvertValue(
+        JsonElement root, ColumnDef column, out object? value, out bool absent, out ProjectionSkipKind kind, out string reason)
     {
+        // What every refusal below is unless it says otherwise: a value that is there and cannot be held.
+        kind = ProjectionSkipKind.ValueNotConvertible;
         value = null;
         reason = string.Empty;
 
@@ -159,6 +164,7 @@ internal static class DocumentMapper
                 return true;
             }
 
+            kind = present ? ProjectionSkipKind.RequiredFieldNull : ProjectionSkipKind.RequiredFieldAbsent;
             reason = present
                 ? $"required field '{column.Name}' is null"
                 : $"required field '{column.Name}' is absent from the document";
@@ -172,6 +178,7 @@ internal static class DocumentMapper
                 return true;
             }
 
+            kind = ProjectionSkipKind.DerivationFailed;
             reason = $"field '{column.Name}' cannot be computed ({derivation.Kind}): {why}";
             return false;
         }

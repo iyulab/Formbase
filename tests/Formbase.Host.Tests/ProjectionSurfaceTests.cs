@@ -179,6 +179,12 @@ public sealed class ProjectionSurfaceTests : IClassFixture<WebApplicationFactory
                 + "response gets the same answer, not a summary of it");
         recorded.GetProperty("reason").GetString().Should()
             .Be(skippedInRun.GetProperty("reason").GetString());
+        foreach (var skip in new[] { skippedInRun, recorded })
+        {
+            skip.GetProperty("kind").GetString().Should().Be("valueNotConvertible", "a caller says what happened without reading the sentence");
+            skip.GetProperty("field").GetString().Should().Be("total");
+            skip.GetProperty("row").ValueKind.Should().Be(JsonValueKind.Null);
+        }
     }
 
     /// <summary>
@@ -241,6 +247,7 @@ public sealed class ProjectionSurfaceTests : IClassFixture<WebApplicationFactory
         recorded.GetProperty("documentId").GetString().Should().Be(emptiedInRun.GetProperty("documentId").GetString(),
             "the record names the same document the run reported, after the run response is gone");
         recorded.GetProperty("field").GetString().Should().Be("total");
+        recorded.GetProperty("kind").GetString().Should().Be("valueNotConvertible");
     }
 
     [Fact]

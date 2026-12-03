@@ -82,7 +82,7 @@ internal static class ProjectionEndpoints
             result.Projected,
             result.Inserted,
             result.ProjectedWatermark.Value,
-            [.. result.Skipped.Select(s => new SkippedDocumentResponse(s.DocumentId.Value, s.Reason, s.Key?.Value))],
+            [.. result.Skipped.Select(ToResponse)],
             [.. result.SkippedFields.Select(ToResponse)],
             result.AbsentFieldCounts,
             result.UnresolvedReferences,
@@ -124,12 +124,15 @@ internal static class ProjectionEndpoints
             .ConfigureAwait(false);
 
         return Results.Ok(new ProjectionSkipsResponse(
-            [.. skips.Select(s => new SkippedDocumentResponse(s.DocumentId.Value, s.Reason, s.Key?.Value))],
+            [.. skips.Select(ToResponse)],
             skips.Count,
             [.. fieldSkips.Select(ToResponse)],
             fieldSkips.Count));
     }
 
+    private static SkippedDocumentResponse ToResponse(ProjectionSkip skip) =>
+        new(skip.DocumentId.Value, skip.Kind?.ToWire(), skip.Reason, skip.Key?.Value, skip.Field, skip.Row);
+
     private static SkippedFieldResponse ToResponse(ProjectionFieldSkip skip) =>
-        new(skip.DocumentId.Value, skip.Field, skip.Reason, skip.Key?.Value);
+        new(skip.DocumentId.Value, skip.Field, skip.Kind?.ToWire(), skip.Reason, skip.Key?.Value, skip.Row);
 }

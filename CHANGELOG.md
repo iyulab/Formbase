@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A skip says what kind of failure it was, and where.** `ProjectionSkip` and `ProjectionFieldSkip` carry a `Kind`
+  (`ProjectionSkipKind`: a required field absent or null, a value its column cannot hold, a computed field that cannot
+  be computed, a section that cannot be read), so a caller can say it in its own words instead of reading the English
+  `Reason`. A skipped document also names the `Field` that kept it out, and both records name the `Row` in a repeated
+  section's table. The host's `skipped` and `skippedFields` entries carry `kind`, `field` and `row`
+  ([the values](docs/API.md)).
+
+### Changed
+
+- **Breaking: the skip records and the projection stamp changed shape.** They are now
+  `ProjectionSkip(DocumentId, Kind, Reason, Key, Field, Row)` and
+  `ProjectionFieldSkip(DocumentId, Field, Kind, Reason, Key, Row)`, and `ProjectionStamp.SkipsKeyed` is
+  `SkipsCurrent`. An `IProjectionState` of your own keeps the new members; the PostgreSQL and SQLite ones add their
+  columns on first use.
+- **The first projection after the upgrade rebuilds a table that has skips recorded without a kind.** Until it runs,
+  those skips read `kind: null`.
+- **Pairs with MorphDB `0.40.x`.** The client package, the compose image and `scripts/init-databases.sql` follow it.
+  The init script runs only on an empty data directory: on an existing volume create the role MorphDB now switches a
+  token to once — `CREATE ROLE morphdb_token NOLOGIN; GRANT morphdb_token TO morph;` — or MorphDB `0.40` does not
+  start. It also closes a table with no row-level security policy to tokens; see MorphDB's release notes.
+
 ## 0.38.0
 
 A minor that stops wrong values from being stored or matched without a word: a number is no longer rounded into a column or onto a
