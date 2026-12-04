@@ -1,7 +1,7 @@
 # HTTP API
 
-> The released version is **0.38.0**, and the documents that describe it are the tree at its tag —
-> open a file at `v0.38.0` to read the reference for what you can install today.
+> The released version is **0.39.0**, and the documents that describe it are the tree at its tag —
+> open a file at `v0.39.0` to read the reference for what you can install today.
 >
 > A `Since x.y.z` marker names a **Formbase** version. Statements about the MorphDB a deployment
 > runs against are written in prose, because that version moves on its own line.
@@ -743,7 +743,7 @@ the field is named here with the document and the reason — fix the value in th
 again to fill it. It is counted neither in `skipped` (the row is there) nor in `absentFieldCounts`
 (the document did carry a value).
 
-**Since 0.39.0** each entry in both lists says what happened in `kind`, from a closed set, so a caller can put it in its
+Each entry in both lists says what happened in `kind`, from a closed set, so a caller can put it in its
 own words; `reason` is the same fact as an English sentence for whoever reads it as written, and its
 wording is not a contract.
 
@@ -805,7 +805,7 @@ watermarks alone cannot show the second one.
 
 ## What a projection skipped
 
-**Since 0.39.0** an entry also carries `kind`, `field` and `row`, as in the projection's own answer.
+An entry also carries `kind`, `field` and `row`, as in the projection's own answer.
 
 ```http
 GET /formtypes/orders/projection/skips

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.39.0
+
+A minor that lets a host say why a document or a field was kept out of a projection in its own words: every skip now
+carries a `kind` from a closed set, the `field` that kept a document out, and the `row` of a repeated section. One
+**Breaking** entry below — the skip records and the projection stamp changed shape, and the first projection after the
+upgrade rebuilds a table whose skips were recorded without a kind. Pairs with MorphDB `0.40.x`.
 
 ### Added
 
