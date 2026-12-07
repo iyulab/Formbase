@@ -1,4 +1,5 @@
 using System.Text;
+using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Networks;
 using Testcontainers.PostgreSql;
 
@@ -35,6 +36,6 @@ internal static class MorphDbPostgres
             .WithDatabase("morphdb")
             .WithResourceMapping(
                 Encoding.UTF8.GetBytes(ServiceRoleSql),
-                "/docker-entrypoint-initdb.d/morphdb-service-role.sql")
+                FilePath.Of("/docker-entrypoint-initdb.d/morphdb-service-role.sql"))
             .Build();
 }
