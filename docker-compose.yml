@@ -62,7 +62,7 @@ services:
   # configured with. It runs to completion before the host starts and is a no-op on every run after
   # the first, so `up` is repeatable rather than first-run-only.
   morphdb-project:
-    image: curlimages/curl:8.11.1
+    image: curlimages/curl:8.23.0
     depends_on:
       morphdb:
         condition: service_started

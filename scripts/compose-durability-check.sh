@@ -55,7 +55,7 @@ case "$settings" in
 esac
 
 echo "==> writing a document"
-key=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || python -c 'import uuid;print(uuid.uuid4())')
+key=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')
 accepted=$(curl -sf -X POST "${BASE}/formtypes/${FORM_TYPE}/documents" \
   -H 'Content-Type: application/json' \
   -H "Idempotency-Key: ${key}" \
