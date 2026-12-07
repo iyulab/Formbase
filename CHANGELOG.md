@@ -4,8 +4,8 @@
 
 ### Changed
 
-- **MorphDB `0.41.0`.** `MorphDB.Client` moves to `0.41.0`, and the compose file and the live tests run against the
-  `0.41.0` server image, and the README pair line says `0.41.x`. Nothing changes for a caller.
+- **MorphDB `0.42.0`.** `MorphDB.Client` moves to `0.42.0`, and the compose file and the live tests run against the
+  `0.42.0` server image, and the README pair line says `0.42.x`. Nothing changes for a caller.
 
 ## 0.39.0
 
