@@ -13,7 +13,8 @@
 - **MorphDB `0.43.1`.** `MorphDB.Client` moves to `0.43.1`, and the compose file and the live tests run against the
   `0.43.1` server image, and the README pair line says `0.43.x`. Nothing changes for a caller.
 - Dependencies: ASP.NET Core packages 10.0.16, Microsoft.OpenApi 2.13.1, Microsoft.Extensions.AI 11.1.0,
-  Microsoft.Extensions.DependencyInjection 11.0.1, Microsoft.Data.Sqlite 11.0.1 and ModelContextProtocol 2.4.1.
+  Microsoft.Extensions.DependencyInjection 11.0.1, Microsoft.Data.Sqlite 11.0.1, ModelContextProtocol 2.4.1 and M3L.Native
+  0.30.0 (adds the `writesequence` type to the model language).
 
 ## 0.39.0
 
