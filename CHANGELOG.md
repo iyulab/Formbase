@@ -8,6 +8,9 @@
   The published packages (`Formbase.Core`, `Formbase.Formdown`, `Formbase.DependencyInjection`,
   `Formbase.SchemaIntelligence`, `Formbase.Sqlite`, `Formbase.Postgres`, `Formbase.MorphDb`) still target `net10.0`, so
   .NET 10 and .NET 11 apps both consume them.
+- The host's ASP.NET Core packages move to 11.0.1 and `Microsoft.OpenApi` to 3.11.1. The served OpenAPI document stays
+  on OpenAPI 3.1 (ASP.NET Core 11 would write 3.2, which code generators do not all read yet); it now declares `3.1.2`,
+  the specification's current patch, and lists its top-level tags by name. No path, operation or schema changes.
 
 ## 0.39.1
 

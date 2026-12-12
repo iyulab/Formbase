@@ -124,7 +124,12 @@ static WebApplication Compose(string[] args)
 
     builder.Services.AddScoped<IFormbaseReadPort, HostReadPort>();
     builder.Services.AddOpenApi(options =>
-        options.AddDocumentTransformer<NamespaceHeaderDocumentTransformer>());
+    {
+        // The served document's OpenAPI version is part of the contract: it is what a consumer's code generator
+        // reads. ASP.NET Core 11 writes 3.2 by default; stay on 3.1 until generators read 3.2.
+        options.OpenApiVersion = Microsoft.OpenApi.OpenApiSpecVersion.OpenApi3_1;
+        options.AddDocumentTransformer<NamespaceHeaderDocumentTransformer>();
+    });
 
     // Enum values cross as names. Ordinals would let a reordering of the wire enum change what every
     // stored client believes it is reading, without any request or response changing shape.
