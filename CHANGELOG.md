@@ -5,12 +5,13 @@
 ### Security
 
 - **CVE-2026-128145 (GHSA-jhxf-6qff-p2jg, .NET denial of service).** Built with the .NET SDK 10.0.405 (runtime 10.0.16).
-  `System.Text.Json` is pinned to 11.0.1: `MorphDB.Client` `0.43.0` still asks for the vulnerable 11.0.0.
+  `Formbase.MorphDb` now depends on `MorphDB.Client` `0.43.1`, which no longer brings the vulnerable `System.Text.Json`
+  11.0.0; `0.39.0` resolves it.
 
 ### Changed
 
-- **MorphDB `0.43.0`.** `MorphDB.Client` moves to `0.43.0`, and the compose file and the live tests run against the
-  `0.43.0` server image, and the README pair line says `0.43.x`. Nothing changes for a caller.
+- **MorphDB `0.43.1`.** `MorphDB.Client` moves to `0.43.1`, and the compose file and the live tests run against the
+  `0.43.1` server image, and the README pair line says `0.43.x`. Nothing changes for a caller.
 - Dependencies: ASP.NET Core packages 10.0.16, Microsoft.OpenApi 2.13.1, Microsoft.Extensions.AI 11.1.0,
   Microsoft.Extensions.DependencyInjection 11.0.1, Microsoft.Data.Sqlite 11.0.1 and ModelContextProtocol 2.4.1.
 
