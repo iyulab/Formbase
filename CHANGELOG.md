@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.39.1
+
+A security release: `Formbase.MorphDb` moves to `MorphDB.Client` `0.43.1`, which no longer brings the vulnerable
+`System.Text.Json` 11.0.0 (CVE-2026-128145), and the image runs on the patched .NET runtime 10.0.16. Nothing changes for
+a caller. Pairs with MorphDB `0.43.x`.
 
 ### Security
 
