@@ -118,32 +118,4 @@ public sealed class HealthProbeTests(WebApplicationFactory<Program> factory) : I
                 "the warning at start is the host saying the image set the port twice");
         dockerfile.Should().Contain("ENV ASPNETCORE_HTTP_PORTS=8080", "the self-probe reads this setting and defaults to 8080");
     }
-
-    private sealed class CapturedLog : ILoggerProvider
-    {
-        private readonly List<string> _lines = [];
-
-        public IReadOnlyList<string> Lines { get { lock (_lines) { return [.. _lines]; } } }
-
-        public ILogger CreateLogger(string categoryName) => new Sink(categoryName, _lines);
-
-        public void Dispose()
-        {
-        }
-
-        private sealed class Sink(string category, List<string> lines) : ILogger
-        {
-            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-            public bool IsEnabled(LogLevel logLevel) => true;
-
-            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-            {
-                lock (lines)
-                {
-                    lines.Add($"{category}: {formatter(state, exception)}");
-                }
-            }
-        }
-    }
 }
