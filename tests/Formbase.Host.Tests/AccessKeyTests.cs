@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Formbase.Host.Composition;
+using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -152,11 +154,16 @@ public sealed class AccessKeyTests : IClassFixture<WebApplicationFactory<Program
     [Fact]
     public void A_key_shorter_than_the_minimum_stops_the_host()
     {
-        using var keyed = Keyed("short-key");
+        // The reason is read from the host's startup log, not from what the test host rethrows: since
+        // Mvc.Testing 11 a host that fails to start can surface as an ObjectDisposedException instead.
+        var log = new CapturedLog();
+        using var keyed = Keyed("short-key").WithWebHostBuilder(builder =>
+            builder.ConfigureLogging(logging => logging.AddProvider(log)));
 
         var start = () => keyed.CreateClient();
 
-        start.Should().Throw<Exception>().Which.ToString().Should().Contain("Formbase:Access:Keys");
+        start.Should().Throw<Exception>();
+        log.Exceptions.Should().Contain(e => e is HostConfigurationException && e.Message.Contains("Formbase:Access:Keys"));
     }
 
     private WebApplicationFactory<Program> Keyed(params string[] keys) =>
