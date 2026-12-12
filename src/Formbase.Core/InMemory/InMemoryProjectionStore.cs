@@ -269,8 +269,8 @@ public sealed class InMemoryProjectionStore : IProjectionStore
                     ? null
                     : measure.Function switch
                     {
-                        MeasureFunction.Sum => values.Sum(value => Convert.ToDecimal(value, CultureInfo.InvariantCulture)),
-                        MeasureFunction.Average => values.Sum(value => Convert.ToDecimal(value, CultureInfo.InvariantCulture)) / values.Count,
+                        MeasureFunction.Sum => values.Sum(value => ExactNumber.ToDecimal(value!)),
+                        MeasureFunction.Average => values.Sum(value => ExactNumber.ToDecimal(value!)) / values.Count,
                         MeasureFunction.Min => values.Min(ValueOrder.Comparer),
                         MeasureFunction.Max => values.Max(ValueOrder.Comparer),
                         _ => throw new ArgumentOutOfRangeException(nameof(measures), measure.Function, null),

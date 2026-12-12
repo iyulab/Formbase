@@ -665,7 +665,7 @@ public sealed class RecordQuery : IRecordQuery
                 // be 15: a filter that asks for rows the caller did not name, which a value that does not fit must never do.
                 ColumnType.Decimal => value is string text
                     ? decimal.Parse(text, NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite | NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture)
-                    : Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+                    : ExactNumber.ToDecimal(value),
                 ColumnType.Boolean => Convert.ToBoolean(value, CultureInfo.InvariantCulture),
                 ColumnType.Text => value as string ?? Convert.ToString(value, CultureInfo.InvariantCulture),
                 ColumnType.Uuid => value is Guid ? value : Guid.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!),

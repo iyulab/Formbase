@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- A filter on a decimal column given a `double` or `float` value, and the in-memory store's sum and average over
+  such values, read the number the value stands for (`0.1`) on every runtime. On .NET 11 a cast to `decimal` keeps
+  every binary digit (`0.1000000000000000055511151231`), so a filter for `0.1` could miss a stored `0.1`.
+
 ### Changed
 
 - The host, its image and the MCP server run on .NET 11 (image `aspnet:11.0`); building from source needs the .NET SDK 11.

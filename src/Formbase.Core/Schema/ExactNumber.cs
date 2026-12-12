@@ -26,6 +26,19 @@ internal static class ExactNumber
     public static bool TryParse(string text, NumberStyles styles, out decimal value) =>
         decimal.TryParse(text, styles, CultureInfo.InvariantCulture, out value) && Holds(value, text);
 
+    /// <summary>
+    /// The decimal a value stands for. A <see cref="double"/> or <see cref="float"/> is read from its shortest
+    /// round-trip text: a cast keeps however many binary digits the runtime decides (.NET 10 rounds to 15 significant
+    /// digits, .NET 11 keeps them all, so <c>0.1</c> becomes <c>0.1000000000000000055511151231</c>). Anything else goes
+    /// through <see cref="Convert.ToDecimal(object, IFormatProvider)"/>, with its exceptions.
+    /// </summary>
+    public static decimal ToDecimal(object value) => value switch
+    {
+        double d => decimal.Parse(d.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture),
+        float f => decimal.Parse(f.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture),
+        _ => Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+    };
+
     private static bool Holds(decimal value, string written) =>
         Worth(written) is { } asked && Worth(value.ToString(CultureInfo.InvariantCulture)) == asked;
 
