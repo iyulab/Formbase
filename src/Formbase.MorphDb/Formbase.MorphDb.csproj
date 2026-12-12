@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <TargetFramework>$(LibraryTargetFramework)</TargetFramework>
     <RootNamespace>Formbase.MorphDb</RootNamespace>
     <Description>MorphDB adapter for formbase — implements the projection-store port over MorphDB.Client.</Description>
   </PropertyGroup>

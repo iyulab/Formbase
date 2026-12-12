@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <TargetFramework>$(LibraryTargetFramework)</TargetFramework>
     <RootNamespace>Formbase.Postgres</RootNamespace>
     <Description>PostgreSQL adapter for formbase — the durable, append-only raw store (source of truth).</Description>
   </PropertyGroup>

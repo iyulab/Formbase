@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <TargetFramework>$(LibraryTargetFramework)</TargetFramework>
     <RootNamespace>Formbase.Sqlite</RootNamespace>
     <Description>SQLite adapter for formbase — a single-file projection store, projection state and field hints for a process with no database server.</Description>
   </PropertyGroup>

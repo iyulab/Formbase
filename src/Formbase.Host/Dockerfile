@@ -1,6 +1,6 @@
 # Build context is the repository root: the host is one project among several, and restore needs the
 # solution-wide props before it can resolve any of them.
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # README.md travels with them: Directory.Build.props includes the repo-root readme as a packaging
@@ -25,7 +25,7 @@ FROM build AS publish
 RUN dotnet publish src/Formbase.Host/Formbase.Host.csproj -c Release -o /app/publish /p:UseAppHost=false
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
 WORKDIR /app
 
 COPY --from=publish /app/publish .

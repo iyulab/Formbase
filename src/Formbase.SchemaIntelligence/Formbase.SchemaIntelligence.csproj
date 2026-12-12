@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <TargetFramework>$(LibraryTargetFramework)</TargetFramework>
     <RootNamespace>Formbase.SchemaIntelligence</RootNamespace>
     <Description>LLM-backed schema proposer for formbase — observes raw documents and proposes a projection schema through the ISchemaProposer port. Provider-agnostic via Microsoft.Extensions.AI (any IChatClient), with strict proposal parsing and a hallucination guard.</Description>
     <!--

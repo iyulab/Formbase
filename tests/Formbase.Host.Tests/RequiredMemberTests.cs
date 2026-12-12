@@ -55,7 +55,7 @@ public sealed class RequiredMemberTests : IClassFixture<WebApplicationFactory<Pr
 
         using var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);
         var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        return (response.StatusCode, JsonDocument.Parse(text).RootElement.Clone());
+        return (response.StatusCode, JsonElement.Parse(text));
     }
 
     private const string Complete = """

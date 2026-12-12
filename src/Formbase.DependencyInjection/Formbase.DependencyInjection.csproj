@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <TargetFramework>$(LibraryTargetFramework)</TargetFramework>
     <RootNamespace>Formbase.DependencyInjection</RootNamespace>
     <Description>Dependency-injection wiring for the formbase core engine.</Description>
   </PropertyGroup>

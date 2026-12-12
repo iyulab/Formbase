@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The host, its image and the MCP server run on .NET 11 (image `aspnet:11.0`); building from source needs the .NET SDK 11.
+  The published packages (`Formbase.Core`, `Formbase.Formdown`, `Formbase.DependencyInjection`,
+  `Formbase.SchemaIntelligence`, `Formbase.Sqlite`, `Formbase.Postgres`, `Formbase.MorphDb`) still target `net10.0`, so
+  .NET 10 and .NET 11 apps both consume them.
+
 ## 0.39.1
 
 A security release: `Formbase.MorphDb` moves to `MorphDB.Client` `0.43.1`, which no longer brings the vulnerable

@@ -1,6 +1,9 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Apps, hosts, tools and tests run on .NET 11. Published libraries keep a net10.0 floor
+         (LibraryTargetFramework) so consumers still on .NET 10 are not cut off. -->
+    <TargetFramework>net11.0</TargetFramework>
+    <LibraryTargetFramework>net10.0</LibraryTargetFramework>
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
