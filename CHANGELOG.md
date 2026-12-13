@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.39.2
+
+A fix release for apps on .NET 11: a filter on a decimal column given a `double` or `float`, and the in-memory sum and
+average, read the number the value stands for again. The host and its image move to .NET 11; the packages still target
+`net10.0`. `Formbase.* 0.39.2` pairs with MorphDB `0.43.x` as before.
 
 ### Fixed
 
@@ -17,6 +21,7 @@
 - The host's ASP.NET Core packages move to 11.0.1 and `Microsoft.OpenApi` to 3.11.1. The served OpenAPI document stays
   on OpenAPI 3.1 (ASP.NET Core 11 would write 3.2, which code generators do not all read yet); it now declares `3.1.2`,
   the specification's current patch, and lists its top-level tags by name. No path, operation or schema changes.
+- `docker-compose.yml` pins the MorphDB server image `0.43.2`, which reads a `double` operand of a CHECK the same way.
 
 ## 0.39.1
 
