@@ -14,14 +14,14 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       # The bootstrap superuser (POSTGRES_USER defaults to postgres) is for administration only;
       # each service logs in as its own role, which the script below creates.
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: morphdb
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
       # Creates MorphDB's service role, the second database and its owner. Only read on an empty
       # data directory: changing this file does not reach a volume that already exists (see the
       # changelog for moving a volume created before this change).
