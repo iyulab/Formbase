@@ -396,6 +396,13 @@ registered (see the durable composition below).
 
 ### Durable composition
 
+`Formbase.Postgres` needs PostgreSQL 15 or later, the oldest major the PostgreSQL project still
+supports. Its live contract runs against both ends of that range: PostgreSQL 15 and the newest
+released major, 19. From 18 the official `postgres` image keeps its data in a directory named for the
+major version under `/var/lib/postgresql` and refuses a volume mounted at `/var/lib/postgresql/data`;
+with an 18 or later image, mount the volume at `/var/lib/postgresql`. Changing only the image tag of an
+existing database does not upgrade its data — that needs `pg_upgrade`, or a dump and restore.
+
 The three Postgres registrations belong together. Registering only the raw store leaves the
 projection state and the field hints in process memory, so a restart forgets the projection —
 a query then answers `NotProjected` even though both databases still hold the data.

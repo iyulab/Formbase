@@ -27,9 +27,19 @@ public sealed class PostgresFixture : IAsyncLifetime
     /// </summary>
     public string ConnectionString => _postgres.GetConnectionString();
 
+    /// <summary>
+    /// The image the raw-store suite runs against: the oldest PostgreSQL the README supports, unless
+    /// <c>FORMBASE_TEST_POSTGRES_IMAGE</c> names another — CI runs the suite again on the newest major,
+    /// so both ends of the supported range are tested.
+    /// </summary>
+    public static string Image { get; } =
+        Environment.GetEnvironmentVariable("FORMBASE_TEST_POSTGRES_IMAGE") is { Length: > 0 } image
+            ? image
+            : "postgres:15-alpine";
+
     public async ValueTask InitializeAsync()
     {
-        _postgres = new PostgreSqlBuilder("postgres:16-alpine").Build();
+        _postgres = new PostgreSqlBuilder(Image).Build();
         await _postgres.StartAsync();
         DataSource = NpgsqlDataSource.Create(_postgres.GetConnectionString());
     }

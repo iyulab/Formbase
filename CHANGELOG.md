@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `Formbase.Postgres` states the PostgreSQL it supports: 15 or later. Its live contract now runs on PostgreSQL 15 and 19,
+  the oldest supported major and the newest released one (it ran on 16 only); the test image can be set with
+  `FORMBASE_TEST_POSTGRES_IMAGE`. No code changes.
+- `MorphDB.Client` 0.43.2 (was 0.43.1; same client code and dependencies).
+
 ## 0.39.2
 
 A fix release for apps on .NET 11: a filter on a decimal column given a `double` or `float`, and the in-memory sum and

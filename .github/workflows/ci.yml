@@ -79,7 +79,6 @@ jobs:
         run: ./aot-smoke/Formbase.AotSmoke
 
   postgres-live:
-    name: Postgres Live Contract
     runs-on: ubuntu-latest
     # Gated on the cheap suite: a compile error or a plain-suite regression should not also burn
     # container-pulling minutes here. The live flag changes which files compile, so this job cannot
@@ -90,6 +89,14 @@ jobs:
     # Bounds the job independently of the fixture's own readiness timeout: a wedged daemon or a slow
     # image pull costs a few minutes of Actions time, not the six-hour default.
     timeout-minutes: 15
+    # The README supports PostgreSQL 15 or later for Formbase.Postgres, so the contract runs at both ends
+    # of that range: the oldest supported major and the newest released one. Raise the second when a new
+    # major ships.
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['postgres:15-alpine', 'postgres:19-alpine']
+    name: Postgres Live Contract (${{ matrix.postgres }})
 
     steps:
       - name: Checkout
@@ -111,6 +118,8 @@ jobs:
       # The flag changes which files compile, so restore/build/test all carry it.
       - name: Test (Postgres live contract)
         run: dotnet test --solution Formbase.slnx --configuration Release --verbosity normal -p:IncludePostgresLiveTests=true
+        env:
+          FORMBASE_TEST_POSTGRES_IMAGE: ${{ matrix.postgres }}
 
   morphdb-live:
     name: MorphDB Live Contract
