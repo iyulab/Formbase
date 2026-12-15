@@ -30,7 +30,7 @@ internal static class MorphDbPostgres
         """;
 
     public static PostgreSqlContainer Build(INetwork network) =>
-        new PostgreSqlBuilder("postgres:16-alpine")
+        new PostgreSqlBuilder("postgres:19-alpine")
             .WithNetwork(network)
             .WithNetworkAliases(Alias)
             .WithDatabase("morphdb")
