@@ -7,7 +7,8 @@
 - `Formbase.Postgres` states the PostgreSQL it supports: 15 or later. Its live contract now runs on PostgreSQL 15 and 19,
   the oldest supported major and the newest released one (it ran on 16 only); the test image can be set with
   `FORMBASE_TEST_POSTGRES_IMAGE`. No code changes.
-- `MorphDB.Client` 0.43.2 (was 0.43.1; same client code and dependencies).
+- `MorphDB.Client` 0.44.0 (was 0.43.1; same client code), and `docker-compose.yml` runs MorphDB 0.44.0. That server no longer has a
+  Redis schema cache: remove `ConnectionStrings:Redis` from its configuration, or it refuses to start.
 - ModelContextProtocol.AspNetCore 2.5.0 (was 2.4.1).
 - `docker-compose.yml` runs PostgreSQL 19 and mounts its volume at `/var/lib/postgresql` (was 16 at
   `/var/lib/postgresql/data`). A volume an earlier compose created needs `pg_upgrade`, or a dump and restore, before it
