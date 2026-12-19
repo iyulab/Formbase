@@ -16,7 +16,7 @@
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <!-- Host: the HTTP surface and its OpenAPI document -->
-    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
+    <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <!--
       Pinned above the version Microsoft.AspNetCore.OpenApi resolves transitively: 2.0.0 carried
