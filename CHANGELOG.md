@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `MorphDB.Client` 0.44.1 (was 0.44.0; same client code), and `docker-compose.yml` runs MorphDB 0.44.1, which refuses a
+  JSON value holding half of a surrogate pair with `400` instead of answering `500`.
+
 ## 0.40.0
 
 A fix release with one breaking limit. A document nested nearly 64 levels deep, or one holding half of a surrogate
