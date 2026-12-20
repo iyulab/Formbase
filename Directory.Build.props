@@ -12,7 +12,7 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
 
     <!-- Versioning -->
-    <Version>0.40.0</Version>
+    <Version>0.41.0</Version>
 
     <!-- Package Info -->
     <Authors>iyulab</Authors>

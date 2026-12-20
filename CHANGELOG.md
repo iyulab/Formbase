@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.41.0
+
+A fix release for projection runs, with one breaking change for a custom `IProjectionState`. A run its caller gave up
+on, or whose host was killed, left a table short of records under a state that answered `stale`; a large backlog
+did not finish, or took memory in proportion to it; rows holding long values could not be projected on MorphDB.
+All are fixed. The `IProjectionState` port gains three members — the three bundled states implement them, and
+nothing changes for a caller of the HTTP API beyond what is listed here. `Formbase.* 0.41.0` pairs with MorphDB
+`0.44.x`, and the bundle runs `0.44.2`.
 
 ### Fixed
 
