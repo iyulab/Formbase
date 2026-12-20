@@ -49,7 +49,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       # MorphDB's own role from scripts/init-databases.sql. Overridable only for a volume created before
       # that role existed and since moved onto another one (see the changelog).
-      ConnectionStrings__MorphDB: ${MORPHDB_CONNECTION_STRING:-Host=postgres;Port=5432;Database=morphdb;Username=morph;Password=morph}
+      ConnectionStrings__MorphDB: ${MORPHDB_CONNECTION_STRING:-Host=postgres;Port=5432;Database=morphdb;Username=morph;Password=morph;Maximum Pool Size=30}
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,7 +118,10 @@ services:
       # request, and loses the documents at the next restart — so this is the one line in the file
       # whose absence looks like success.
       Formbase__Store: Durable
-      ConnectionStrings__Formbase: Host=postgres;Port=5432;Database=formbase;Username=formbase;Password=formbase
+      # Both services' pools together stay under this PostgreSQL's connection limit (100, three of them reserved).
+      # A pool sized to the limit by itself — the driver's default is 100 — fails requests under a burst instead
+      # of making them wait a moment for a connection.
+      ConnectionStrings__Formbase: Host=postgres;Port=5432;Database=formbase;Username=formbase;Password=formbase;Maximum Pool Size=50
       Formbase__MorphDb__Url: ${FORMBASE_MORPHDB_URL:-http://morphdb:8080}
       Formbase__MorphDb__ProjectId: ${FORMBASE_MORPHDB_PROJECT_ID}
       # The secret presented to MorphDB. Needed once MorphDB is started with a master secret; a host

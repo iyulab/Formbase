@@ -12,6 +12,10 @@
   library limits the depth of a whole message.)
 - A string or property name holding half of a surrogate pair (`"\ud800"`) answered `500`. It is refused with `400`
   `/problems/invalid-document`, as U+0000 is: no store can hold it as text.
+- `docker-compose.yml`: a burst of a couple of hundred requests failed about a third of them with `503`
+  (`/problems/intake-failed`). The Formbase and MorphDB connection pools could together ask PostgreSQL for more
+  connections than it allows; they are now sized to fit (`Maximum Pool Size` 50 and 30), so a burst waits for a
+  connection instead.
 
 ### Changed
 
