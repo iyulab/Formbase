@@ -476,4 +476,101 @@ public abstract class ProjectionStateContractTests
         (await state.GetSkipsAsync(Work, TestContext.Current.CancellationToken)).Should().Equal(other);
         (await state.GetAsync(Work, TestContext.Current.CancellationToken)).Should().Be(Stamp(7));
     }
+
+    // ---- a change begun and not recorded as ended ----
+
+    [Fact]
+    public async Task Beginning_a_change_on_an_unprojected_form_type_marks_nothing()
+    {
+        var state = CreateState();
+
+        await state.BeginChangeAsync(Qc, TestContext.Current.CancellationToken);
+
+        (await state.ChangePendingAsync(Qc, TestContext.Current.CancellationToken)).Should().BeFalse();
+        (await state.MarkInterruptedUnverifiedAsync(TestContext.Current.CancellationToken)).Should().BeEmpty();
+        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_change_begun_stays_pending_until_an_outcome_is_recorded()
+    {
+        var state = CreateState();
+        var stamp = new ProjectionStamp(new Watermark(3), "qc", "fp-1");
+        await state.SetProjectedAsync(Qc, stamp, [], [], TestContext.Current.CancellationToken);
+        (await state.ChangePendingAsync(Qc, TestContext.Current.CancellationToken)).Should().BeFalse();
+
+        await state.BeginChangeAsync(Qc, TestContext.Current.CancellationToken);
+        await state.BeginChangeAsync(Qc, TestContext.Current.CancellationToken);
+
+        (await state.ChangePendingAsync(Qc, TestContext.Current.CancellationToken)).Should().BeTrue();
+        (await state.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(stamp, "beginning a change says nothing about the table yet");
+    }
+
+    public static TheoryData<string> Outcomes() => ["set", "set-if-unchanged", "delta", "mark-unverified", "clear"];
+
+    [Theory]
+    [MemberData(nameof(Outcomes))]
+    public async Task Every_recorded_outcome_ends_the_pending_change(string outcome)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var state = CreateState();
+        var stamp = new ProjectionStamp(new Watermark(3), "qc", "fp-1");
+        var next = stamp with { Watermark = new Watermark(5) };
+        await state.SetProjectedAsync(Qc, stamp, [], [], ct);
+        await state.BeginChangeAsync(Qc, ct);
+
+        switch (outcome)
+        {
+            case "set": await state.SetProjectedAsync(Qc, next, [], [], ct); break;
+            case "set-if-unchanged": (await state.SetProjectedIfUnchangedAsync(Qc, stamp, next, [], [], ct)).Should().BeTrue(); break;
+            case "delta": (await state.ApplyProjectedDeltaAsync(Qc, stamp.Watermark, next, [], [], [], [], ct)).Should().BeTrue(); break;
+            case "mark-unverified": await state.MarkUnverifiedAsync(Qc, ct); break;
+            default: await state.ClearAsync(Qc, ct); break;
+        }
+
+        (await state.ChangePendingAsync(Qc, ct)).Should().BeFalse();
+        (await state.MarkInterruptedUnverifiedAsync(ct)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Marking_the_interrupted_flips_exactly_the_projections_left_mid_change()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var state = CreateState();
+        var other = FormTypeRef.Create("other");
+        var stamp = new ProjectionStamp(new Watermark(3), "qc", "fp-1");
+        await state.SetProjectedAsync(Qc, stamp, [new ProjectionSkip(DocumentId.New(), null, "kept")], [], ct);
+        await state.SetProjectedAsync(other, stamp with { TableName = "other" }, [], [], ct);
+        await state.BeginChangeAsync(Qc, ct);
+
+        var marked = await state.MarkInterruptedUnverifiedAsync(ct);
+
+        marked.Should().Equal(Qc);
+        (await state.GetAsync(Qc, ct))!.Verified.Should().BeFalse();
+        (await state.GetAsync(Qc, ct))!.Watermark.Should().Be(stamp.Watermark);
+        (await state.GetSkipsAsync(Qc, ct)).Should().ContainSingle();
+        (await state.GetAsync(other, ct))!.Verified.Should().BeTrue();
+        (await state.ChangePendingAsync(Qc, ct)).Should().BeFalse();
+        (await state.MarkInterruptedUnverifiedAsync(ct)).Should().BeEmpty("it was marked once");
+    }
+
+    /// <summary>
+    /// A run still alive when another host marked its table must not hand the table back as verified:
+    /// its next write finds the stamp unverified and is refused.
+    /// </summary>
+    [Fact]
+    public async Task A_delta_onto_a_projection_marked_interrupted_is_refused()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var state = CreateState();
+        var stamp = new ProjectionStamp(new Watermark(3), "qc", "fp-1");
+        await state.SetProjectedAsync(Qc, stamp, [], [], ct);
+        await state.BeginChangeAsync(Qc, ct);
+        await state.MarkInterruptedUnverifiedAsync(ct);
+
+        var applied = await state.ApplyProjectedDeltaAsync(Qc, stamp.Watermark, stamp with { Watermark = new Watermark(5) }, [], [], [], [], ct);
+
+        applied.Should().BeFalse();
+        (await state.GetAsync(Qc, ct))!.Verified.Should().BeFalse();
+    }
 }

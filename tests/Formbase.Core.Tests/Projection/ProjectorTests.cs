@@ -663,6 +663,10 @@ public class ProjectorTests
         // original rebuild cause must still be what the caller sees.
         public Task MarkUnverifiedAsync(FormTypeRef type, CancellationToken cancellationToken = default)
             => Task.FromException(failure);
+
+        public Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<FormTypeRef>>([]);
     }
 
     private sealed class ThrowingProjectionStore : IProjectionStore

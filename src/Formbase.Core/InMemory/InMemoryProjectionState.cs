@@ -11,6 +11,7 @@ public sealed class InMemoryProjectionState : IProjectionState
     private readonly ConcurrentDictionary<FormTypeRef, ProjectionStamp> _stamps = new();
     private readonly ConcurrentDictionary<FormTypeRef, IReadOnlyList<ProjectionSkip>> _skips = new();
     private readonly ConcurrentDictionary<FormTypeRef, IReadOnlyList<ProjectionFieldSkip>> _fieldSkips = new();
+    private readonly HashSet<FormTypeRef> _changing = [];
 
     // Every write takes it, so a delta's compare-and-set and the writes it guards are one step.
     private readonly Lock _deltaGate = new();
@@ -36,6 +37,7 @@ public sealed class InMemoryProjectionState : IProjectionState
             _stamps[type] = stamp;
             _skips[type] = [.. skips];
             _fieldSkips[type] = [.. fieldSkips];
+            _changing.Remove(type);
         }
 
         return Task.CompletedTask;
@@ -64,6 +66,7 @@ public sealed class InMemoryProjectionState : IProjectionState
             _stamps[type] = stamp;
             _skips[type] = [.. skips];
             _fieldSkips[type] = [.. fieldSkips];
+            _changing.Remove(type);
             return Task.FromResult(true);
         }
     }
@@ -96,6 +99,7 @@ public sealed class InMemoryProjectionState : IProjectionState
             }
 
             _stamps[type] = stamp;
+            _changing.Remove(type);
             _skips[type] = [.. (_skips.TryGetValue(type, out var skips) ? skips : []).Where(s => !Withdrawn(s.DocumentId, s.Key)), .. addedSkips];
             _fieldSkips[type] = [.. (_fieldSkips.TryGetValue(type, out var fieldSkips) ? fieldSkips : []).Where(s => !Withdrawn(s.DocumentId, s.Key)), .. addedFieldSkips];
             return Task.FromResult(true);
@@ -115,6 +119,7 @@ public sealed class InMemoryProjectionState : IProjectionState
             _stamps.TryRemove(type, out _);
             _skips.TryRemove(type, out _);
             _fieldSkips.TryRemove(type, out _);
+            _changing.Remove(type);
         }
 
         return Task.CompletedTask;
@@ -129,8 +134,52 @@ public sealed class InMemoryProjectionState : IProjectionState
             {
                 _stamps[type] = stamp with { Verified = false };
             }
+
+            _changing.Remove(type);
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        lock (_deltaGate)
+        {
+            if (_stamps.ContainsKey(type))
+            {
+                _changing.Add(type);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        lock (_deltaGate)
+        {
+            return Task.FromResult(_changing.Contains(type));
+        }
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_deltaGate)
+        {
+            IReadOnlyList<FormTypeRef> interrupted = [.. _changing];
+            foreach (var type in interrupted)
+            {
+                if (_stamps.TryGetValue(type, out var stamp))
+                {
+                    _stamps[type] = stamp with { Verified = false };
+                }
+            }
+
+            _changing.Clear();
+            return Task.FromResult(interrupted);
+        }
     }
 }

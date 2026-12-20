@@ -121,4 +121,24 @@ public interface IProjectionState
     /// succeeds it closes the silent-wrong-answer window.
     /// </summary>
     Task MarkUnverifiedAsync(FormTypeRef type, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Records that a run is about to change the form type's projected table. Every write that records a
+    /// run's outcome — <see cref="SetProjectedAsync"/>, <see cref="SetProjectedIfUnchangedAsync"/>,
+    /// <see cref="ApplyProjectedDeltaAsync"/>, <see cref="ClearAsync"/>, <see cref="MarkUnverifiedAsync"/> —
+    /// takes the record away again, so one still there says a run began changing the table and never
+    /// said how it ended: its process stopped. A form type with no recorded projection has nothing to
+    /// mark, and the call does nothing.
+    /// </summary>
+    Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default);
+
+    /// <summary>Whether a change recorded by <see cref="BeginChangeAsync"/> is still there.</summary>
+    Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Marks unverified every projection whose change was begun and never recorded as ended, and returns
+    /// those form types. For a host to call as it starts: the runs that left such a record died with the
+    /// process before it, and their tables may be short of the rows they had removed.
+    /// </summary>
+    Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default);
 }

@@ -117,6 +117,10 @@ public class ProjectionUnverifiedTests
             MarkedUnverified = true;
             return Task.CompletedTask;
         }
+
+        public Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<FormTypeRef>>([]);
     }
 
     private sealed class ThrowingOnInsertStore : IProjectionStore

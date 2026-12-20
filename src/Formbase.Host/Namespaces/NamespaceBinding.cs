@@ -114,6 +114,20 @@ internal sealed partial class NamespaceBinding : IProjectionTableOwnerSource, ID
                 throw _conflict;
             }
 
+            // A run this host's predecessor was killed in the middle of could mark nothing itself: the
+            // table it was changing may be short of the rows it had removed, under a stamp that still
+            // passes it as the last projection. It left word before it touched the table, and here —
+            // once a process, ahead of every request and so ahead of any run of this host's own — the
+            // word is read and those projections are marked unverified, to be refused until a run
+            // rebuilds them. Another host starting over the same schema while a run is alive marks that
+            // run's table too; the run's next write is then refused and the table rebuilt, which costs
+            // a rebuild and never passes a short table as whole.
+            var interrupted = await _state.MarkInterruptedUnverifiedAsync(cancellationToken).ConfigureAwait(false);
+            if (interrupted.Count > 0)
+            {
+                LogInterrupted(_logger, interrupted.Count, string.Join(", ", interrupted.Select(type => type.Value)));
+            }
+
             _storeId = storeId;
             _bound = true;
         }
@@ -202,6 +216,10 @@ internal sealed partial class NamespaceBinding : IProjectionTableOwnerSource, ID
     [LoggerMessage(Level = LogLevel.Critical,
         Message = "The PostgreSQL schema '{Schema}' holds the namespace '{Holder}', and this host serves '{Requested}'.")]
     private static partial void LogConflict(ILogger logger, string schema, string holder, string requested);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "{Count} projection(s) were being changed when the host last stopped and are marked unverified until their next run rebuilds them: {FormTypes}.")]
+    private static partial void LogInterrupted(ILogger logger, int count, string formTypes);
 }
 
 /// <summary>

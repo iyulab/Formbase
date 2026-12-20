@@ -10,6 +10,19 @@
   it began changing the table now marks the projection `unverified`, as a failed run does — queries answer `409`
   `/problems/projection-unverified` and the next run rebuilds; a rebuild given up on answers `notProjected`. One
   given up on before it changed anything leaves the state as it was.
+- A host killed in the middle of a projection run — the process, not the caller — left the table without the
+  records the run had removed, under a state that still answered `stale` and queries that answered `200`. (Seen with
+  20,000 corrected records: 1,428 missing after the host came back, until the next run.) A run now leaves word in
+  the state store before it first touches the table, and a host starting over that store marks every projection
+  whose word was never taken back `unverified`: queries answer `409` `/problems/projection-unverified` and the next
+  run rebuilds. A run that finds such word itself rebuilds too.
+- An incremental run held every document since the last run in memory at once: a backlog of 800 MB of bodies took
+  the host to 2.7 GB. It now works through the backlog a window at a time — up to 10,000 documents or 32 MB of
+  bodies — recording each window before reading the next. Its counts (`inserted`, `skipped`, `skippedFields` and the
+  two field counts) are the sum of its windows, so a record corrected in two windows of one run is counted in each.
+  A rebuild still reads the whole stream at once.
+- On PostgreSQL, reading the first documents of a stream and stopping — a page of `GET …/documents`, a window of a
+  run — read every later document off the wire before the read was released. The statement is cancelled first now.
 - On MorphDB, bringing a projection forward asked the store one question for every document and record key since
   the last run, each reading the whole table: a run over a few hundred thousand new documents did not finish in nine
   minutes, where rebuilding the same table takes seconds. The rows to replace are now found a batch at a time and
@@ -22,6 +35,11 @@
 
 ### Changed
 
+- **Breaking for a custom `IProjectionState`:** the port gains `BeginChangeAsync`, `ChangePendingAsync` and
+  `MarkInterruptedUnverifiedAsync` — the word a run leaves before it changes a table, and how a starting host
+  reads it. Every write that records a run's outcome takes the word back. The three bundled states implement them;
+  the PostgreSQL and SQLite ones add a column to their state table by themselves when first used.
+- `Projector` takes an optional `ProjectionWindow` — how many documents and bytes an incremental run holds at a time.
 - `MorphDB.Client` 0.44.1 (was 0.44.0; same client code), and `docker-compose.yml` runs MorphDB 0.44.1, which refuses a
   JSON value holding half of a surrogate pair with `400` instead of answering `500`.
 

@@ -52,6 +52,10 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
             -- completed projections, so true is the honest default.
             ALTER TABLE "{_bootstrap.Schema}".projection_state
                 ADD COLUMN IF NOT EXISTS verified boolean NOT NULL DEFAULT true;
+            -- Set before a run changes the projected table and unset by whatever records how the run
+            -- ended, so a row still carrying it was left by a run whose process stopped.
+            ALTER TABLE "{_bootstrap.Schema}".projection_state
+                ADD COLUMN IF NOT EXISTS changing boolean NOT NULL DEFAULT false;
             -- What the last completed projection dropped, and why. Keyed by form type like the
             -- stamp and replaced with it, because the two describe the same run: `ordinal` keeps the
             -- order the projector produced so a reader sees the same sequence twice.
@@ -144,6 +148,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
                     table_name = EXCLUDED.table_name,
                     schema_fingerprint = EXCLUDED.schema_fingerprint,
                     verified = EXCLUDED.verified,
+                    changing = false,
                     skips_keyed = EXCLUDED.skips_keyed,
                     updated_at = EXCLUDED.updated_at
             """,
@@ -196,7 +201,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
                 : $"""
                   UPDATE "{_bootstrap.Schema}".projection_state
                       SET watermark = @watermark, table_name = @table, schema_fingerprint = @fingerprint,
-                          verified = @verified, skips_keyed = @keyed, updated_at = @at
+                          verified = @verified, skips_keyed = @keyed, updated_at = @at, changing = false
                       WHERE form_type = @type AND watermark = @expectedWatermark AND table_name = @expectedTable
                           AND schema_fingerprint = @expectedFingerprint AND verified = @expectedVerified AND skips_keyed = @expectedKeyed
                   """,
@@ -262,7 +267,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
             $"""
             UPDATE "{_bootstrap.Schema}".projection_state
                 SET watermark = @watermark, table_name = @table, schema_fingerprint = @fingerprint,
-                    verified = @verified, skips_keyed = @keyed, updated_at = @at
+                    verified = @verified, skips_keyed = @keyed, updated_at = @at, changing = false
                 WHERE form_type = @type AND watermark = @expected AND verified
             """,
             connection))
@@ -490,7 +495,7 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         await using var command = new NpgsqlCommand(
             $"""
             UPDATE "{_bootstrap.Schema}".projection_state
-                SET verified = false, updated_at = @at
+                SET verified = false, changing = false, updated_at = @at
                 WHERE form_type = @type
             """,
             connection);
@@ -498,6 +503,59 @@ public sealed class PostgresProjectionState : IProjectionState, IDisposable
         command.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = _clock.GetUtcNow() });
 
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        // Touches nothing when the type was never projected: there is no recorded projection to doubt.
+        await using var command = new NpgsqlCommand(
+            $"""UPDATE "{_bootstrap.Schema}".projection_state SET changing = true WHERE form_type = @type AND NOT changing""",
+            connection);
+        command.Parameters.AddWithValue("type", type.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            $"""SELECT changing FROM "{_bootstrap.Schema}".projection_state WHERE form_type = @type""",
+            connection);
+        command.Parameters.AddWithValue("type", type.Value);
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            $"""
+            UPDATE "{_bootstrap.Schema}".projection_state
+                SET verified = false, changing = false, updated_at = @at
+                WHERE changing
+                RETURNING form_type
+            """,
+            connection);
+        command.Parameters.Add(new NpgsqlParameter("at", NpgsqlDbType.TimestampTz) { Value = _clock.GetUtcNow() });
+
+        var interrupted = new List<FormTypeRef>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            interrupted.Add(FormTypeRef.Create(reader.GetString(0)));
+        }
+
+        return interrupted;
     }
 
     private ValueTask EnsureInitializedAsync(CancellationToken cancellationToken)

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
 using Formbase.Core.Ports;
 using Formbase.Core.Primitives;
@@ -49,6 +50,7 @@ public sealed class Projector : IProjector
     private readonly IProjectionStore _projectionStore;
     private readonly IProjectionState _projectionState;
     private readonly IFieldHintHistory? _history;
+    private readonly ProjectionWindow _window;
 
     // One run per form type at a time in this process: two incremental runs from the same stamp would
     // both apply their documents. Across processes the state's compare-and-set catches the second.
@@ -59,8 +61,10 @@ public sealed class Projector : IProjector
         ISchemaProposer proposer,
         IProjectionStore projectionStore,
         IProjectionState projectionState,
-        IFieldHintSource? declarations = null)
+        IFieldHintSource? declarations = null,
+        ProjectionWindow? window = null)
     {
+        _window = window ?? ProjectionWindow.Default;
         _rawStore = rawStore;
         _proposer = proposer;
         _projectionStore = projectionStore;
@@ -96,7 +100,9 @@ public sealed class Projector : IProjector
         var stream = ProjectionStream.Of(type, schema);
         var rawHead = await _rawStore.HeadAsync(stream, cancellationToken).ConfigureAwait(false);
         var stamp = await _projectionState.GetAsync(type, cancellationToken).ConfigureAwait(false);
-        if (stamp is not null && await CanBringForwardAsync(stamp, schema, rawHead, cancellationToken).ConfigureAwait(false))
+        if (stamp is not null
+            && !await _projectionState.ChangePendingAsync(type, cancellationToken).ConfigureAwait(false)
+            && await CanBringForwardAsync(stamp, schema, rawHead, cancellationToken).ConfigureAwait(false))
         {
             return await BringForwardAsync(type, stream, schema, stamp, rawHead, cancellationToken).ConfigureAwait(false);
         }
@@ -107,7 +113,9 @@ public sealed class Projector : IProjector
     /// <summary>
     /// Decided here, at run time, rather than from why a trigger fired: the declaration may change
     /// between the trigger and the run, and a run asked for directly has no trigger at all. Anything
-    /// that leaves the recorded table or skips in doubt rebuilds.
+    /// that leaves the recorded table or skips in doubt rebuilds — and so does a run that began changing
+    /// the table and never recorded how it ended (<see cref="IProjectionState.ChangePendingAsync"/>): its
+    /// process was gone before it could mark the table itself.
     /// </summary>
     private async Task<bool> CanBringForwardAsync(ProjectionStamp stamp, TableSchema schema, Watermark rawHead, CancellationToken cancellationToken) =>
         stamp.Verified
@@ -121,6 +129,8 @@ public sealed class Projector : IProjector
     {
         try
         {
+            // Said before the table is touched, so a process that dies from here on leaves word of it.
+            await _projectionState.BeginChangeAsync(type, cancellationToken).ConfigureAwait(false);
             await _projectionStore.ResetTableAsync(PhysicalSchema(schema), cancellationToken).ConfigureAwait(false);
 
             var documents = await ReadAsync(stream, Watermark.Zero, rawHead, cancellationToken).ConfigureAwait(false);
@@ -169,40 +179,77 @@ public sealed class Projector : IProjector
         }
     }
 
+    /// <summary>
+    /// Brings the table forward a window of documents at a time (<see cref="ProjectionWindow"/>), recording
+    /// each window as it lands: what the run holds is one window, however far behind the table was, and a
+    /// run that stops between two windows leaves a table that is whole as of the last one.
+    /// </summary>
     private async Task<ProjectionResult> BringForwardAsync(FormTypeRef type, FormTypeRef stream, TableSchema schema, ProjectionStamp stamp, Watermark rawHead, CancellationToken cancellationToken)
     {
+        var total = new Mapped([], [], [], new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
+        var inserted = 0;
+        var from = stamp.Watermark;
+        DeclaredColumns? history = null;
         var changing = false;
         try
         {
-            var documents = await ReadAsync(stream, stamp.Watermark, rawHead, cancellationToken).ConfigureAwait(false);
-            var mapped = Map(documents, schema, await DeclaredColumnsAsync(type, schema, documents, cancellationToken).ConfigureAwait(false));
-
-            // Every key among the new documents is won by one of them, so whatever the key's earlier
-            // documents left goes; every new document's own id is removed too, so applying the same
-            // documents again after a failure below leaves the table as applying them once. A section's
-            // rows carry their parent's key and document id, so the same removal takes every row the
-            // parent's earlier document held.
-            var keys = documents.Where(d => d.Key is not null).Select(d => d.Key!.Value).Distinct().ToList();
-            var ids = documents.Select(d => d.Id).ToList();
-            changing = true;
-            var inserted = await _projectionStore.ReplaceRowsAsync(schema.TableName, keys, ids, mapped.Rows, cancellationToken).ConfigureAwait(false);
-
-            var applied = await _projectionState.ApplyProjectedDeltaAsync(
-                type, stamp.Watermark, StampFor(schema, rawHead), keys, ids, mapped.Skips, mapped.FieldSkips, cancellationToken).ConfigureAwait(false);
-            if (!applied)
+            while (true)
             {
-                // Another run moved the stamp between our read and our write; the rows we applied may
-                // overlap its own. Leave the table to the next run, which rebuilds over an unverified stamp.
-                throw new InvalidOperationException(
-                    $"The projection of '{type.Value}' moved past watermark {stamp.Watermark.Value} while this run brought it forward; it was marked unverified and the next projection rebuilds it.");
-            }
+                var (documents, more) = await ReadWindowAsync(stream, from, rawHead, cancellationToken).ConfigureAwait(false);
+                var declared = history ?? await DeclaredColumnsAsync(type, schema, documents, cancellationToken).ConfigureAwait(false);
+                if (declared.ReadFromHistory)
+                {
+                    // Read once for the run, not once a window.
+                    history = declared;
+                }
 
-            return Completed(schema, mapped, inserted, rawHead, ProjectionMode.Incremental);
+                var mapped = Map(documents, schema, declared);
+
+                // Every key among the window's documents is won by one of them, so whatever the key's earlier
+                // documents left goes; every one of its documents' own ids is removed too, so applying the same
+                // documents again after a failure below leaves the table as applying them once. A section's
+                // rows carry their parent's key and document id, so the same removal takes every row the
+                // parent's earlier document held.
+                var keys = documents.Where(d => d.Key is not null).Select(d => d.Key!.Value).Distinct().ToList();
+                var ids = documents.Select(d => d.Id).ToList();
+                if (documents.Count > 0)
+                {
+                    // Said before the table is touched, so a process that dies from here on leaves word of
+                    // it; the write that records the window takes the word back.
+                    changing = true;
+                    await _projectionState.BeginChangeAsync(type, cancellationToken).ConfigureAwait(false);
+                    inserted += await _projectionStore.ReplaceRowsAsync(schema.TableName, keys, ids, mapped.Rows, cancellationToken).ConfigureAwait(false);
+                }
+
+                // The last window records the head this run saw: documents may end before it (the head is
+                // read first, and nothing after it is this run's), and a run with nothing new still records it.
+                var to = more ? documents[^1].Watermark : rawHead;
+                var applied = await _projectionState.ApplyProjectedDeltaAsync(
+                    type, from, StampFor(schema, to), keys, ids, mapped.Skips, mapped.FieldSkips, cancellationToken).ConfigureAwait(false);
+                if (!applied)
+                {
+                    // Another run moved the stamp between our read and our write; the rows we applied may
+                    // overlap its own. Leave the table to the next run, which rebuilds over an unverified stamp.
+                    throw new InvalidOperationException(
+                        $"The projection of '{type.Value}' moved past watermark {from.Value} while this run brought it forward; it was marked unverified and the next projection rebuilds it.");
+                }
+
+                // The table is whole as of this window: a run abandoned from here until the next window
+                // begins changing it leaves nothing in doubt.
+                changing = false;
+                total.Add(mapped);
+                if (!more)
+                {
+                    return Completed(schema, total, inserted, rawHead, ProjectionMode.Incremental);
+                }
+
+                from = to;
+            }
         }
         catch (Exception ex) when (changing || ex is not OperationCanceledException)
         {
             // The table holds the last projection plus some of this run's changes. Its recorded stamp is
-            // still the last projection's and would pass that as fresh, so mark it unverified: a query
+            // still the last recorded window's and would pass that as fresh, so mark it unverified: a query
             // refuses it, and the next run rebuilds rather than bringing forward a table in doubt.
             // A run its caller abandoned while it was changing the table leaves the same doubt — rows
             // removed and not yet written again; one abandoned before that has changed nothing.
@@ -269,12 +316,61 @@ public sealed class Projector : IProjector
         return documents;
     }
 
+    /// <summary>
+    /// The next window of documents after <paramref name="after"/>, and whether the window closed on its
+    /// bound rather than on the end of what this run may read. The stream is opened for the window and
+    /// left: a read held open across the run would be held across the state writes between windows too.
+    /// </summary>
+    private async Task<(List<StoredDocument> Documents, bool More)> ReadWindowAsync(FormTypeRef type, Watermark after, Watermark rawHead, CancellationToken cancellationToken)
+    {
+        var documents = new List<StoredDocument>();
+        long bytes = 0;
+        await foreach (var document in _rawStore.StreamAsync(type, after, cancellationToken).ConfigureAwait(false))
+        {
+            if (document.Watermark > rawHead)
+            {
+                // Appended after this run's snapshot; belongs to the next projection.
+                continue;
+            }
+
+            documents.Add(document);
+            if (document.Body is { } body)
+            {
+                bytes += JsonMarshal.GetRawUtf8Value(body.Root).Length;
+            }
+
+            if (documents.Count >= _window.MaxDocuments || bytes >= _window.MaxBytes)
+            {
+                return (documents, true);
+            }
+        }
+
+        return (documents, false);
+    }
+
     private sealed record Mapped(
         List<IReadOnlyDictionary<string, object?>> Rows,
         List<ProjectionSkip> Skips,
         List<ProjectionFieldSkip> FieldSkips,
         Dictionary<string, int> AbsentCounts,
-        Dictionary<string, int> NotYetDeclaredCounts);
+        Dictionary<string, int> NotYetDeclaredCounts)
+    {
+        /// <summary>Adds another window's outcome to this one: a run's result is the sum of its windows.</summary>
+        public void Add(Mapped window)
+        {
+            Skips.AddRange(window.Skips);
+            FieldSkips.AddRange(window.FieldSkips);
+            foreach (var (field, count) in window.AbsentCounts)
+            {
+                AbsentCounts[field] = AbsentCounts.GetValueOrDefault(field) + count;
+            }
+
+            foreach (var (field, count) in window.NotYetDeclaredCounts)
+            {
+                NotYetDeclaredCounts[field] = NotYetDeclaredCounts.GetValueOrDefault(field) + count;
+            }
+        }
+    }
 
     /// <summary>
     /// The columns each declaration of a form type had, by the declaration's sequence — what tells a field a document
@@ -289,6 +385,9 @@ public sealed class Projector : IProjector
 
         /// <summary>The declarations by sequence, or <see langword="null"/> when the run has no way to tell what any of them had.</summary>
         public DeclaredColumns(Dictionary<int, HashSet<string>>? bySequence) => _bySequence = bySequence;
+
+        /// <summary>Whether this came from the declaration history, and so need not be read again in the same run.</summary>
+        public bool ReadFromHistory => _bySequence is { Count: > 0 };
 
         /// <summary>
         /// Whether <paramref name="column"/> was declared under <paramref name="sequence"/>: false when no declaration was in

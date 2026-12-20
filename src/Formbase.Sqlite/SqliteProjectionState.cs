@@ -26,7 +26,8 @@ public sealed class SqliteProjectionState : IProjectionState
             table_name         TEXT    NOT NULL,
             schema_fingerprint TEXT    NOT NULL,
             verified           INTEGER NOT NULL,
-            skips_keyed        INTEGER NOT NULL DEFAULT 0
+            skips_keyed        INTEGER NOT NULL DEFAULT 0,
+            changing           INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS fb_projection_skips (
             form_type   TEXT    NOT NULL,
@@ -104,7 +105,8 @@ public sealed class SqliteProjectionState : IProjectionState
                         table_name = excluded.table_name,
                         schema_fingerprint = excluded.schema_fingerprint,
                         verified = excluded.verified,
-                        skips_keyed = excluded.skips_keyed;
+                        skips_keyed = excluded.skips_keyed,
+                        changing = 0;
                 DELETE FROM fb_projection_skips WHERE form_type = $type;
                 DELETE FROM fb_projection_field_skips WHERE form_type = $type;
                 """;
@@ -152,7 +154,7 @@ public sealed class SqliteProjectionState : IProjectionState
                     """
                     UPDATE fb_projection_state
                         SET watermark = $watermark, table_name = $table, schema_fingerprint = $fingerprint,
-                            verified = $verified, skips_keyed = $keyed
+                            verified = $verified, skips_keyed = $keyed, changing = 0
                         WHERE form_type = $type AND watermark = $expectedWatermark AND table_name = $expectedTable
                             AND schema_fingerprint = $expectedFingerprint AND verified = $expectedVerified AND skips_keyed = $expectedKeyed
                     """;
@@ -216,7 +218,7 @@ public sealed class SqliteProjectionState : IProjectionState
                 """
                 UPDATE fb_projection_state
                     SET watermark = $watermark, table_name = $table, schema_fingerprint = $fingerprint,
-                        verified = $verified, skips_keyed = $keyed
+                        verified = $verified, skips_keyed = $keyed, changing = 0
                     WHERE form_type = $type AND watermark = $expected AND verified = 1
                 """;
             BindStamp(update, type, stamp);
@@ -401,9 +403,46 @@ public sealed class SqliteProjectionState : IProjectionState
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         // Touches nothing when the type was never projected — the required no-op.
-        command.CommandText = "UPDATE fb_projection_state SET verified = 0 WHERE form_type = $type";
+        command.CommandText = "UPDATE fb_projection_state SET verified = 0, changing = 0 WHERE form_type = $type";
         command.Parameters.AddWithValue("$type", type.Value);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task BeginChangeAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        // Touches nothing when the type was never projected: there is no recorded projection to doubt.
+        command.CommandText = "UPDATE fb_projection_state SET changing = 1 WHERE form_type = $type";
+        command.Parameters.AddWithValue("$type", type.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ChangePendingAsync(FormTypeRef type, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT changing FROM fb_projection_state WHERE form_type = $type";
+        command.Parameters.AddWithValue("$type", type.Value);
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long and not 0;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<FormTypeRef>> MarkInterruptedUnverifiedAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE fb_projection_state SET verified = 0, changing = 0 WHERE changing = 1 RETURNING form_type";
+        var interrupted = new List<FormTypeRef>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            interrupted.Add(FormTypeRef.Create(reader.GetString(0)));
+        }
+
+        return interrupted;
     }
 
     private static RecordKey? ReadKey(SqliteDataReader reader, int ordinal) =>
@@ -424,6 +463,7 @@ public sealed class SqliteProjectionState : IProjectionState
         foreach (var (table, column, definition) in new[]
         {
             ("fb_projection_state", "skips_keyed", "INTEGER NOT NULL DEFAULT 0"),
+            ("fb_projection_state", "changing", "INTEGER NOT NULL DEFAULT 0"),
             ("fb_projection_skips", "record_key", "TEXT NULL"),
             ("fb_projection_field_skips", "record_key", "TEXT NULL"),
             ("fb_projection_skips", "kind", "TEXT NULL"),

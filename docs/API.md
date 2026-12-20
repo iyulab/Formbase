@@ -698,9 +698,24 @@ The table and [`GET …/projection/skips`](#what-a-projection-skipped) are what 
 way; only `inserted`, `skipped`, `skippedFields`, `absentFieldCounts` and `notYetDeclaredFieldCounts` change meaning, describing
 the documents the run read. A run that fails partway through marks the projection `unverified`, and
 the next run rebuilds it. So does a run its caller gives up on (a closed connection, a client timeout) once it has
-begun changing the table (*Since 0.40.1* — until then such a run left the table short of the rows it had removed
+begun changing the table (*Since 0.41.0* — until then such a run left the table short of the rows it had removed
 and the state `stale`); one given up on before that has changed nothing, and the state stays as it was. A rebuild
 given up on answers `notProjected` afterwards, as a failed one does. `mode` is `null` when `projected` is `false`.
+
+**A host that stops in the middle of a run** (*Since 0.41.0*) — killed, out of memory, the machine gone — can
+mark nothing. The run leaves word in the state store before it first touches the table, and a host starting over
+that store marks every projection whose word was never taken back `unverified`, so the table is refused until
+its next run rebuilds it. Until then such a table kept answering `stale` and `200`, short of the rows the run had
+removed. A host stopped with notice (`SIGTERM`) is given its shutdown grace to finish the run first. Where several
+hosts serve one store, one starting while another's run is alive marks that run's table as well: the run then
+fails, and the table is rebuilt by the next — a rebuild more than was needed, never a short table passed as whole.
+
+**An `incremental` run works through its backlog a window at a time** (*Since 0.41.0*): up to 10,000 documents
+or 32 MB of bodies, in append order, each window recorded before the next is read. What a run holds in memory is
+one window, however far behind the table was, and a run that stops between two windows leaves the table whole as
+of the last one — `stale`, and the next run carries on from there. Its counts are the sum of its windows: a
+record corrected in two windows of one run is written in each and counted in each, as it would be by two runs.
+A `rebuild` still reads the whole stream at once.
 
 `projected: false` means no declaration proposed a schema **and** schema intelligence (see
 [What this instance is](#what-this-instance-is)) had nothing to observe either. That is not an
@@ -801,7 +816,7 @@ answer you cannot correct.
 | `notProjected` | No projected table exists for the current declaration | Declare, then run a projection |
 | `projected` | The projection reflects the current raw head and declaration | Query it |
 | `stale` | Raw documents arrived, or the declaration changed, after the run | Run a projection when freshness matters |
-| `unverified` | A run failed, or (*Since 0.40.1*) was given up on by its caller, after it began changing the table — the projection's integrity is unconfirmed | Re-project; do not read it as fresh |
+| `unverified` | A run failed, or (*Since 0.41.0*) was given up on by its caller or stopped with its host, after it began changing the table — the projection's integrity is unconfirmed | Re-project; do not read it as fresh |
 
 `unverified` is the one that is easy to miss. A projection exists and names the current table, so it
 is not `notProjected` — but nothing vouches for its rows.
