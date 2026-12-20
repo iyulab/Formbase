@@ -40,8 +40,11 @@
   reads it. Every write that records a run's outcome takes the word back. The three bundled states implement them;
   the PostgreSQL and SQLite ones add a column to their state table by themselves when first used.
 - `Projector` takes an optional `ProjectionWindow` — how many documents and bytes an incremental run holds at a time.
-- `MorphDB.Client` 0.44.1 (was 0.44.0; same client code), and `docker-compose.yml` runs MorphDB 0.44.1, which refuses a
-  JSON value holding half of a surrogate pair with `400` instead of answering `500`.
+- `MorphDB.Client` 0.44.2 (was 0.44.0; same client code), and `docker-compose.yml` runs MorphDB 0.44.2. Against
+  0.44.1 and earlier, a record query or a projection that reached a table just after a projection run had changed
+  its columns could be answered `503` (MorphDB failed the first request on each of its connections after a column
+  change); 0.44.2 no longer does. It also refuses a JSON value holding half of a surrogate pair with `400` instead
+  of answering `500` (since 0.44.1).
 
 ## 0.40.0
 
