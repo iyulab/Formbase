@@ -124,6 +124,27 @@ public sealed class DeclarationWriteTests : IClassFixture<WebApplicationFactory<
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
     }
 
+    /// <summary>
+    /// Half of a surrogate pair parses as JSON and is not text. In a declaration — as a name, a type or a member's own
+    /// name — it is the sender's mistake and answers as one.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"tableName":"t\ud800","declarationVersion":1,"fields":[{"name":"total","type":"integer"}]}""")]
+    [InlineData("""{"tableName":"declared_x","declarationVersion":1,"fields":[{"name":"to\ud800tal","type":"integer"}]}""")]
+    [InlineData("""{"tableName":"declared_x","declarationVersion":1,"fields":[{"name":"total","type":"\ud800"}]}""")]
+    [InlineData("""{"tableName":"declared_x","declarationVersion":1,"\ud800":1,"fields":[{"name":"total","type":"integer"}]}""")]
+    public async Task Half_of_a_surrogate_pair_in_a_declaration_is_the_senders_mistake(string body)
+    {
+        var type = NewFormType();
+
+        using var response = await _client.PutAsync(
+            $"/formtypes/{type}/declaration",
+            new StringContent(body, Encoding.UTF8, "application/json"),
+            TestContext.Current.CancellationToken);
+
+        ((int)response.StatusCode).Should().BeInRange(400, 499, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task Replacing_without_naming_a_version_is_refused()
     {
