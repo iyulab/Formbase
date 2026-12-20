@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.40.0
+
+A fix release with one breaking limit. A document nested nearly 64 levels deep, or one holding half of a surrogate
+pair, was accepted or answered `500`; the first then made its form type's stream unreadable. Both are refused with
+`400` now, and intake accepts 32 levels of nesting (was 64) — documents already stored still read back.
+`Formbase.* 0.40.0` pairs with MorphDB `0.44.x`.
 
 ### Fixed
 
