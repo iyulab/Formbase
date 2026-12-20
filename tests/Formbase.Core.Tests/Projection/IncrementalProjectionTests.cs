@@ -163,6 +163,80 @@ public sealed class IncrementalProjectionTests : IDisposable
         await AssertEqualsRebuildAsync(stores, hints, "after recovering");
     }
 
+    /// <summary>
+    /// A caller that gives up on a run (a closed connection, a timeout) cancels it. Once the run has begun
+    /// removing rows, the table is the last projection minus those rows, and a stamp left as it was would
+    /// serve it as merely stale.
+    /// </summary>
+    [Fact]
+    public async Task A_run_abandoned_while_it_changes_the_table_leaves_it_unverified_and_the_next_run_rebuilds_it()
+    {
+        var stores = InMemory();
+        var hints = new InMemoryFieldHintSource();
+        hints.Declare(Hints());
+        var failing = new FailingReplaceStore(stores.Store);
+        var projector = new Projector(stores.Raw, new HintSchemaProposer(hints), failing, stores.State);
+        var key = RecordKey.Create("k");
+        await Append(stores, """{"lot":"L-1"}""", key);
+        await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+        await Append(stores, """{"lot":"L-1 corrected"}""", key);
+
+        failing.Abandon = true;
+        await FluentActions.Awaiting(() => projector.ProjectAsync(Qc)).Should().ThrowAsync<OperationCanceledException>();
+        failing.Abandon = false;
+
+        (await RowsAsync(stores.Store)).Should().BeEmpty("the abandoned run removed the record's row and did not write it again");
+        (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken))!.Verified.Should().BeFalse(
+            "a stamp still naming the last projection would serve a table that has lost a record");
+        (await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).Mode.Should().Be(ProjectionMode.Rebuild);
+        await AssertEqualsRebuildAsync(stores, hints, "after recovering");
+    }
+
+    [Fact]
+    public async Task A_run_abandoned_before_it_changed_the_table_leaves_the_projection_as_it_was()
+    {
+        var stores = InMemory();
+        var hints = new InMemoryFieldHintSource();
+        hints.Declare(Hints());
+        var projector = new Projector(stores.Raw, new HintSchemaProposer(hints), stores.Store, stores.State);
+        await Append(stores, """{"lot":"L-1"}""");
+        await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+        var before = await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken);
+        await Append(stores, """{"lot":"L-2"}""");
+
+        using var gone = new CancellationTokenSource();
+        await gone.CancelAsync();
+        await FluentActions.Awaiting(() => projector.ProjectAsync(Qc, gone.Token)).Should().ThrowAsync<OperationCanceledException>();
+
+        (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().Be(before, "nothing was changed, so nothing is in doubt");
+        (await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).Mode.Should().Be(ProjectionMode.Incremental);
+    }
+
+    /// <summary>A rebuild empties the table first, so one abandoned at any point after that has left it short.</summary>
+    [Fact]
+    public async Task A_rebuild_abandoned_after_it_emptied_the_table_reports_not_projected()
+    {
+        var stores = InMemory();
+        var hints = new InMemoryFieldHintSource();
+        hints.Declare(Hints());
+        var failing = new FailingReplaceStore(stores.Store);
+        var projector = new Projector(stores.Raw, new HintSchemaProposer(hints), failing, stores.State);
+        await Append(stores, """{"lot":"L-1"}""");
+        await Append(stores, """{"lot":"L-2"}""");
+        await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+        hints.Declare(Hints(new FieldHint("note", ColumnType.Text, Nullable: true)));
+
+        failing.Abandon = true;
+        await FluentActions.Awaiting(() => projector.ProjectAsync(Qc)).Should().ThrowAsync<OperationCanceledException>();
+        failing.Abandon = false;
+
+        (await RowsAsync(stores.Store)).Should().BeEmpty("the rebuild emptied the table and was abandoned before refilling it");
+        (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken)).Should().BeNull(
+            "a stamp left behind would pass the emptied table as the last projection");
+        (await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).Mode.Should().Be(ProjectionMode.Rebuild);
+        await AssertEqualsRebuildAsync(stores, hints, "after recovering");
+    }
+
     [Fact]
     public async Task A_run_that_finds_the_stamp_moved_under_it_leaves_the_table_to_a_rebuild()
     {
@@ -236,13 +310,23 @@ public sealed class IncrementalProjectionTests : IDisposable
     {
         public bool Fail { get; set; }
 
+        /// <summary>The caller gives up mid-run: the store's call is cancelled with its work half done.</summary>
+        public bool Abandon { get; set; }
+
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => inner.TableExistsAsync(tableName, cancellationToken);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => inner.DropTableAsync(tableName, cancellationToken);
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.CreateTableAsync(schema, cancellationToken);
-        public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => inner.BulkInsertAsync(tableName, rows, cancellationToken);
+        public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
+            Abandon ? throw new OperationCanceledException("the caller went away mid-run") : inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
         public async Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
         {
+            if (Abandon)
+            {
+                await inner.ReplaceRowsAsync(tableName, removeKeys, removeDocuments, [], cancellationToken);
+                throw new OperationCanceledException("the caller went away mid-run");
+            }
+
             if (!Fail)
             {
                 return await inner.ReplaceRowsAsync(tableName, removeKeys, removeDocuments, rows, cancellationToken);

@@ -697,7 +697,10 @@ next run rather than landing under a watermark that does not cover them.
 The table and [`GET …/projection/skips`](#what-a-projection-skipped) are what a rebuild would have produced either
 way; only `inserted`, `skipped`, `skippedFields`, `absentFieldCounts` and `notYetDeclaredFieldCounts` change meaning, describing
 the documents the run read. A run that fails partway through marks the projection `unverified`, and
-the next run rebuilds it. `mode` is `null` when `projected` is `false`.
+the next run rebuilds it. So does a run its caller gives up on (a closed connection, a client timeout) once it has
+begun changing the table (*Since 0.40.1* — until then such a run left the table short of the rows it had removed
+and the state `stale`); one given up on before that has changed nothing, and the state stays as it was. A rebuild
+given up on answers `notProjected` afterwards, as a failed one does. `mode` is `null` when `projected` is `false`.
 
 `projected: false` means no declaration proposed a schema **and** schema intelligence (see
 [What this instance is](#what-this-instance-is)) had nothing to observe either. That is not an
@@ -798,7 +801,7 @@ answer you cannot correct.
 | `notProjected` | No projected table exists for the current declaration | Declare, then run a projection |
 | `projected` | The projection reflects the current raw head and declaration | Query it |
 | `stale` | Raw documents arrived, or the declaration changed, after the run | Run a projection when freshness matters |
-| `unverified` | A failed rebuild left the projection's integrity unconfirmed | Re-project; do not read it as fresh |
+| `unverified` | A run failed, or was given up on by its caller, after it began changing the table — the projection's integrity is unconfirmed | Re-project; do not read it as fresh |
 
 `unverified` is the one that is easy to miss. A projection exists and names the current table, so it
 is not `notProjected` — but nothing vouches for its rows.

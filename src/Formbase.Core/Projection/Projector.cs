@@ -141,10 +141,13 @@ public sealed class Projector : IProjector
 
             return Completed(schema, mapped, inserted, rawHead, ProjectionMode.Rebuild);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            // The rebuild failed mid-flight; the table may be dropped or half-built. Make the recorded
+            // The rebuild did not finish; the table may be emptied or half-built. Make the recorded
             // state honestly report "not projected" so a Record query returns NotProjected, not stale data.
+            // A run its caller abandoned is no different: the reset is the first thing a rebuild does, so
+            // a cancellation reaches here with the table already in doubt, and the stamp it leaves behind
+            // would pass that table as the last projection.
             try
             {
                 await _projectionState.ClearAsync(type, CancellationToken.None).ConfigureAwait(false);
@@ -168,6 +171,7 @@ public sealed class Projector : IProjector
 
     private async Task<ProjectionResult> BringForwardAsync(FormTypeRef type, FormTypeRef stream, TableSchema schema, ProjectionStamp stamp, Watermark rawHead, CancellationToken cancellationToken)
     {
+        var changing = false;
         try
         {
             var documents = await ReadAsync(stream, stamp.Watermark, rawHead, cancellationToken).ConfigureAwait(false);
@@ -180,6 +184,7 @@ public sealed class Projector : IProjector
             // parent's earlier document held.
             var keys = documents.Where(d => d.Key is not null).Select(d => d.Key!.Value).Distinct().ToList();
             var ids = documents.Select(d => d.Id).ToList();
+            changing = true;
             var inserted = await _projectionStore.ReplaceRowsAsync(schema.TableName, keys, ids, mapped.Rows, cancellationToken).ConfigureAwait(false);
 
             var applied = await _projectionState.ApplyProjectedDeltaAsync(
@@ -194,11 +199,13 @@ public sealed class Projector : IProjector
 
             return Completed(schema, mapped, inserted, rawHead, ProjectionMode.Incremental);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (changing || ex is not OperationCanceledException)
         {
             // The table holds the last projection plus some of this run's changes. Its recorded stamp is
             // still the last projection's and would pass that as fresh, so mark it unverified: a query
             // refuses it, and the next run rebuilds rather than bringing forward a table in doubt.
+            // A run its caller abandoned while it was changing the table leaves the same doubt — rows
+            // removed and not yet written again; one abandoned before that has changed nothing.
             await MarkUnverifiedAsync(type, ex).ConfigureAwait(false);
             throw;
         }

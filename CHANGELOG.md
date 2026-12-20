@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- A projection run its caller gave up on — a closed connection or a client timeout — could leave the table without
+  the records the run had removed and not yet written again, while `GET …/projection` kept answering `stale` and
+  record queries `200`. (Seen with 20,000 corrected records: 674 missing until the next run.) A run given up on after
+  it began changing the table now marks the projection `unverified`, as a failed run does — queries answer `409`
+  `/problems/projection-unverified` and the next run rebuilds; a rebuild given up on answers `notProjected`. One
+  given up on before it changed anything leaves the state as it was.
+
 ### Changed
 
 - `MorphDB.Client` 0.44.1 (was 0.44.0; same client code), and `docker-compose.yml` runs MorphDB 0.44.1, which refuses a
