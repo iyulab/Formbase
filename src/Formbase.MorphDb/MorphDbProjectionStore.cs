@@ -21,6 +21,17 @@ public sealed class MorphDbProjectionStore : IProjectionStore
 {
     private const int InsertChunkSize = 500;
 
+    /// <summary>
+    /// A chunk is closed before its rows' values pass this many bytes, so a request stays under MorphDB's
+    /// body limit (30,000,000 bytes) whatever the rows hold — a count alone lets 500 rows of long text
+    /// through as one body the server refuses. The sum is of the values as UTF-8, before JSON escapes and
+    /// member names, which is why it is kept this far below the limit. A single row above it goes alone.
+    /// </summary>
+    private const int InsertChunkBytes = 4_000_000;
+
+    /// <summary>How many values one lookup names: a body, not a query string, carries them.</summary>
+    private const int LookupChunkSize = 500;
+
     /// <summary>MorphDB returns at most this many rows per request, so a wider window takes several.</summary>
     private const int MaxPageSize = 1000;
 
@@ -252,6 +263,8 @@ public sealed class MorphDbProjectionStore : IProjectionStore
             }, cancellationToken).ConfigureAwait(false);
         }
 
+        // A table built before the projection indexed its own columns gains them at its next rebuild.
+        await CreateIdentityIndexesAsync(schema, existing.Indexes.Select(i => i.Name), cancellationToken).ConfigureAwait(false);
         await CreateDeclaredIndexesAsync(schema, cancellationToken).ConfigureAwait(false);
         foreach (var relation in declared)
         {
@@ -281,6 +294,32 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         };
 
     private const string DeclaredIndexPrefix = "fb_dx_";
+
+    /// <summary>
+    /// The projection's own indexes, over the two columns a row is found by when its document is
+    /// corrected or retired. Without them every such lookup reads the whole table.
+    /// </summary>
+    private static readonly (string Name, string Column)[] IdentityIndexes =
+    [
+        ("fb_ix_doc", ProjectionSystemColumns.DocumentId),
+        ("fb_ix_key", ProjectionSystemColumns.RecordKey),
+    ];
+
+    private async Task CreateIdentityIndexesAsync(TableSchema schema, IEnumerable<string> existing, CancellationToken cancellationToken)
+    {
+        // Only over the columns the table has: a table created through this store by something other
+        // than a projection carries whatever columns it was given.
+        var tableName = schema.TableName;
+        var columns = schema.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+        var have = existing.ToHashSet(StringComparer.Ordinal);
+        foreach (var (name, column) in IdentityIndexes.Where(i => columns.Contains(i.Column) && !have.Contains(i.Name)))
+        {
+            await _client.Schema.CreateIndexAsync(
+                tableName,
+                new CreateIndexRequest { Name = name, Columns = [column] },
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     private static IEnumerable<CreateColumnRequest> ColumnsOf(TableSchema schema) =>
         schema.Columns.SelectMany(c => c.Reference is { } reference
@@ -317,6 +356,7 @@ public sealed class MorphDbProjectionStore : IProjectionStore
 
         await _client.Schema.CreateTableAsync(request, cancellationToken).ConfigureAwait(false);
 
+        await CreateIdentityIndexesAsync(schema, [], cancellationToken).ConfigureAwait(false);
         await CreateDeclaredIndexesAsync(schema, cancellationToken).ConfigureAwait(false);
 
         if (schema.Relations is { Count: > 0 })
@@ -519,9 +559,8 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         // MorphDB inserts a chunk all or none, and refuses it with a 400 that names the refused row by its
         // position in the chunk ("[3].field"): that row is named here by its document and record key.
         var inserted = 0;
-        foreach (var chunk in (await WritableAsync(tableName, rows, cancellationToken).ConfigureAwait(false)).Chunk(InsertChunkSize))
+        foreach (var records in Chunks(await WritableAsync(tableName, rows, cancellationToken).ConfigureAwait(false)))
         {
-            var records = chunk.ToList();
             try
             {
                 var response = await _client.Batch.InsertManyAsync(tableName, records, cancellationToken).ConfigureAwait(false);
@@ -536,6 +575,47 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         }
 
         return inserted;
+    }
+
+    /// <summary>Rows in the order given, cut where a chunk would pass its row count or its byte budget.</summary>
+    private static IEnumerable<List<IDictionary<string, object?>>> Chunks(IEnumerable<IDictionary<string, object?>> rows)
+    {
+        var chunk = new List<IDictionary<string, object?>>();
+        var bytes = 0L;
+        foreach (var row in rows)
+        {
+            var size = ValueBytes(row);
+            if (chunk.Count > 0 && (chunk.Count == InsertChunkSize || bytes + size > InsertChunkBytes))
+            {
+                yield return chunk;
+                chunk = [];
+                bytes = 0;
+            }
+
+            chunk.Add(row);
+            bytes += size;
+        }
+
+        if (chunk.Count > 0)
+        {
+            yield return chunk;
+        }
+    }
+
+    private static long ValueBytes(IDictionary<string, object?> row)
+    {
+        var bytes = 0L;
+        foreach (var value in row.Values)
+        {
+            bytes += value switch
+            {
+                string text => System.Text.Encoding.UTF8.GetByteCount(text),
+                System.Text.Json.JsonElement json => System.Text.Encoding.UTF8.GetByteCount(json.GetRawText()),
+                _ => 32,
+            };
+        }
+
+        return bytes;
     }
 
     /// <summary>The row a refused chunk names by its position (<c>[3]</c> or <c>[3].field</c>), when it names one.</summary>
@@ -557,10 +637,10 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     }
 
     /// <summary>
-    /// MorphDB deletes by record id only, so the rows to remove are found first — one equality query per
-    /// key or document, which suits the few records a projection brings forward at a time — and deleted
-    /// in one batch, then the new rows inserted. Neither step spans the other in a transaction; a retry
-    /// after a failure between them is safe because the call is idempotent.
+    /// MorphDB deletes by record id only, so the rows to remove are found first — the keys and the
+    /// documents named a chunk at a time, however many a run brings forward — and deleted in batches,
+    /// then the new rows inserted. Neither step spans the other in a transaction; a retry after a
+    /// failure between them is safe because the call is idempotent.
     /// </summary>
     private async Task<int> ReplaceRowsCoreAsync(
         string tableName,
@@ -574,21 +654,8 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         ArgumentNullException.ThrowIfNull(rows);
 
         var ids = new HashSet<Guid>();
-        var matches = removeKeys.Select(k => (Column: ProjectionSystemColumns.RecordKey, Value: (object)k.Value))
-            .Concat(removeDocuments.Select(d => (Column: ProjectionSystemColumns.DocumentId, Value: (object)d.Value)));
-        foreach (var (column, value) in matches)
-        {
-            for (var page = 1; ; page++)
-            {
-                var request = new QueryRequest { Filters = [new Filter(column, MorphOperator.Equal, value)], PageSize = MaxPageSize, Page = page };
-                var paged = await _client.Data.QueryAsync(tableName, request, cancellationToken).ConfigureAwait(false);
-                ids.UnionWith(paged.Data.Select(record => record.Id));
-                if (!paged.Pagination.HasNext)
-                {
-                    break;
-                }
-            }
-        }
+        await FindAsync(tableName, ProjectionSystemColumns.RecordKey, removeKeys.Select(k => (object)k.Value), ids, cancellationToken).ConfigureAwait(false);
+        await FindAsync(tableName, ProjectionSystemColumns.DocumentId, removeDocuments.Select(d => (object)d.Value), ids, cancellationToken).ConfigureAwait(false);
 
         foreach (var chunk in ids.Chunk(InsertChunkSize))
         {
@@ -604,6 +671,34 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         }
 
         return await BulkInsertAsync(tableName, rows, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="ids"/> the rows whose <paramref name="column"/> holds one of the values.
+    /// The values travel in a request body (a condition tree), a chunk at a time: one request per value
+    /// costs a round trip for every document a run brings forward, and a query string cannot hold a chunk.
+    /// </summary>
+    private async Task FindAsync(string tableName, string column, IEnumerable<object> values, HashSet<Guid> ids, CancellationToken cancellationToken)
+    {
+        foreach (var chunk in values.Chunk(LookupChunkSize))
+        {
+            for (var page = 1; ; page++)
+            {
+                var request = new QueryRequest
+                {
+                    Where = new Filter { Column = column, Operator = MorphOperator.In, Value = chunk },
+                    Select = [column],
+                    PageSize = MaxPageSize,
+                    Page = page,
+                };
+                var paged = await _client.Data.QueryAsync(tableName, request, cancellationToken).ConfigureAwait(false);
+                ids.UnionWith(paged.Data.Select(record => record.Id));
+                if (!paged.Pagination.HasNext)
+                {
+                    break;
+                }
+            }
+        }
     }
 
     private async Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryCoreAsync(string tableName, QuerySpec spec, CancellationToken cancellationToken = default)

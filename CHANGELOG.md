@@ -10,6 +10,15 @@
   it began changing the table now marks the projection `unverified`, as a failed run does — queries answer `409`
   `/problems/projection-unverified` and the next run rebuilds; a rebuild given up on answers `notProjected`. One
   given up on before it changed anything leaves the state as it was.
+- On MorphDB, bringing a projection forward asked the store one question for every document and record key since
+  the last run, each reading the whole table: a run over a few hundred thousand new documents did not finish in nine
+  minutes, where rebuilding the same table takes seconds. The rows to replace are now found a batch at a time and
+  the table carries indexes on the two columns they are found by — the same run takes about fifteen seconds. A table
+  built by an earlier version gains the indexes at its next rebuild; nothing needs to be done.
+- On MorphDB, a form type whose rows hold long values could not be projected: rows were sent 500 at a time whatever
+  they held, and a request over MorphDB's body limit (30,000,000 bytes) was refused whole, which `POST …/projection`
+  answered as `503` `/problems/projection-unavailable` on every attempt. Rows are now sent in requests bounded by
+  size as well as count.
 
 ### Changed
 

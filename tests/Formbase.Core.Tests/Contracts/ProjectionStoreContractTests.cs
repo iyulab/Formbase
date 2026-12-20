@@ -831,6 +831,34 @@ public abstract class ProjectionStoreContractTests
         await store.DropTableAsync(TableName, TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// A run that brings many documents forward names every one of them: a store that looks rows up a
+    /// batch at a time finds the ones past its first batch too, keyed or not.
+    /// </summary>
+    [Fact]
+    public async Task Replacing_rows_finds_every_key_and_document_of_a_large_run()
+    {
+        const int count = 1_300;
+        var store = CreateStore();
+        await store.CreateTableAsync(ProjectedSchema(), TestContext.Current.CancellationToken);
+        var old = Enumerable.Range(0, count).Select(_ => DocumentId.New()).ToList();
+        string? Key(int i) => i % 3 == 0 ? null : $"k{i}";
+        await store.BulkInsertAsync(TableName, [.. old.Select((d, i) => ProjectedRow(d, Key(i), i))], TestContext.Current.CancellationToken);
+        var kept = DocumentId.New();
+        await store.BulkInsertAsync(TableName, [ProjectedRow(kept, "kept", -1)], TestContext.Current.CancellationToken);
+
+        // Every keyed record is corrected by a new document; every unkeyed document is named to be removed.
+        var corrections = Enumerable.Range(0, count).Where(i => Key(i) is not null).Select(i => ProjectedRow(DocumentId.New(), Key(i), count + i)).ToList();
+        var keys = Enumerable.Range(0, count).Select(Key).OfType<string>().Select(RecordKey.Create).ToList();
+        var unkeyed = old.Where((_, i) => Key(i) is null).ToList();
+        var inserted = await store.ReplaceRowsAsync(TableName, keys, unkeyed, corrections, TestContext.Current.CancellationToken);
+
+        inserted.Should().Be(corrections.Count);
+        var expected = corrections.Select(r => Convert.ToInt64(r["v"], System.Globalization.CultureInfo.InvariantCulture)).Append(-1L).Order();
+        Values(await store.QueryAsync(TableName, QuerySpec.All, TestContext.Current.CancellationToken)).Order().Should().Equal(expected);
+        await store.DropTableAsync(TableName, TestContext.Current.CancellationToken);
+    }
+
     [Fact]
     public async Task Replacing_the_same_rows_twice_leaves_the_table_as_once()
     {

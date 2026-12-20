@@ -35,6 +35,32 @@ public class MorphDbBulkInsertRefusalTests
         refused.InnerException.Should().BeOfType<MorphDBValidationException>();
     }
 
+    /// <summary>
+    /// MorphDB refuses a body over its size limit whole. Rows are therefore sent in chunks bounded by what
+    /// they hold as well as by how many they are: 500 rows of long text are not one request.
+    /// </summary>
+    [Fact]
+    public async Task Rows_of_long_values_are_sent_in_requests_well_under_the_servers_body_limit()
+    {
+        var stub = new Stub(accept: true);
+        using var http = new HttpClient(stub) { BaseAddress = new Uri("http://morphdb.test") };
+        await using var client = new MorphDBClient(http);
+        var store = new MorphDbProjectionStore(client);
+        var text = new string('x', 1_000_000);
+        var rows = Enumerable.Range(0, 40).Select(i => new Dictionary<string, object?>
+        {
+            [ProjectionSystemColumns.DocumentId] = $"doc-{i}",
+            [ProjectionSystemColumns.RecordKey] = null,
+            ["amount"] = text,
+        }).ToList();
+
+        await store.BulkInsertAsync("invoices", rows, TestContext.Current.CancellationToken);
+
+        stub.Bodies.Should().HaveCountGreaterThan(1, "forty megabytes of values do not fit one request");
+        stub.Bodies.Should().OnlyContain(size => size < 10_000_000, "the server refuses a body over 30,000,000 bytes, and escapes can make a value several times its size");
+        stub.Rows.Should().Be(40, "every row is sent, once");
+    }
+
     private static Dictionary<string, object?> Row(string document, string record) => new()
     {
         [ProjectionSystemColumns.DocumentId] = document,
@@ -42,14 +68,32 @@ public class MorphDbBulkInsertRefusalTests
         ["amount"] = "x",
     };
 
-    private sealed class Stub : HttpMessageHandler
+    private sealed class Stub(bool accept = false) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        /// <summary>The size of each insert body received, in the order received.</summary>
+        public List<long> Bodies { get; } = [];
+
+        /// <summary>How many rows the insert bodies held together.</summary>
+        public int Rows { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method != HttpMethod.Get && accept)
+            {
+                var sent = await request.Content!.ReadAsStringAsync(cancellationToken);
+                Bodies.Add(Encoding.UTF8.GetByteCount(sent));
+                var rows = sent.Split("\"fb_doc_id\"").Length - 1;
+                Rows += rows;
+                return Json(HttpStatusCode.OK, $$"""{"successCount":{{rows}},"failureCount":0,"results":[]}""");
+            }
+
             var (status, body) = request.Method == HttpMethod.Get
                 ? (HttpStatusCode.OK, """{"name":"invoices","columns":[]}""")
                 : (HttpStatusCode.BadRequest, """{"error":"ValidationError","code":"VALIDATION_ERROR","message":"Validation error for '[1].amount': a value cannot be read as its column's type","details":{"[1].amount":["a value cannot be read as its column's type"]}}""");
-            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+            return Json(status, body);
         }
+
+        private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
+            new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 }
