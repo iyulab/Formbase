@@ -801,7 +801,7 @@ answer you cannot correct.
 | `notProjected` | No projected table exists for the current declaration | Declare, then run a projection |
 | `projected` | The projection reflects the current raw head and declaration | Query it |
 | `stale` | Raw documents arrived, or the declaration changed, after the run | Run a projection when freshness matters |
-| `unverified` | A run failed, or was given up on by its caller, after it began changing the table — the projection's integrity is unconfirmed | Re-project; do not read it as fresh |
+| `unverified` | A run failed, or (*Since 0.40.1*) was given up on by its caller, after it began changing the table — the projection's integrity is unconfirmed | Re-project; do not read it as fresh |
 
 `unverified` is the one that is easy to miss. A projection exists and names the current table, so it
 is not `notProjected` — but nothing vouches for its rows.
