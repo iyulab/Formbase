@@ -312,9 +312,26 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
         command.Parameters.AddWithValue("after", after.Value);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        var ended = false;
+        try
         {
-            yield return ReadDocument(reader);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return ReadDocument(reader);
+            }
+
+            ended = true;
+        }
+        finally
+        {
+            if (!ended)
+            {
+                // The reader stopped before the stream's end — a page was enough, or a window was full.
+                // Closing the reader reads whatever the server still has to send; cancelling the
+                // statement first leaves it little to send, so stopping early costs what was read
+                // rather than everything after it.
+                command.Cancel();
+            }
         }
     }
 
