@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Formbase.Core.Primitives;
 using Formbase.Host.Access;
 using Formbase.Host.Composition;
 using Formbase.Host.Endpoints;
@@ -142,6 +143,12 @@ static WebApplication Compose(string[] args)
         // by RespectNullableAnnotations: that option also governs what the host writes, and a declaration
         // stored before the rule may hold a null the response has to say back.
         options.SerializerOptions.RespectRequiredConstructorParameters = true;
+        // A response carries a document's body inside its own wrapping — a page of a stream holds it three levels
+        // down. Intake accepts a body half as deep as this default limit, so new documents fit; a store may hold
+        // deeper ones accepted before that rule, up to what the parser reads at all, and those must come back too
+        // rather than fail every page they are on.
+        const int responseWrappingDepth = 16;
+        options.SerializerOptions.MaxDepth = DocumentBody.MaxDepth + responseWrappingDepth;
     });
 
     var app = builder.Build();

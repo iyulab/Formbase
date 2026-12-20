@@ -151,6 +151,41 @@ public class IntakeServiceTests
         (await CountStoredAsync(store)).Should().Be(0);
     }
 
+    /// <summary>
+    /// Half of a surrogate pair in a string is JSON a parser reads and no store can hold as text; a body nested
+    /// deeper than intake allows could be stored and not handed back inside a response. Both are refused here, so
+    /// a caller that embeds the engine meets the same rule a caller over HTTP does.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"lot":"L\ud800"}""", "surrogate")]
+    [InlineData("""{"items":[{"note":"\udc00"}]}""", "surrogate")]
+    public async Task A_body_with_an_unpaired_surrogate_is_refused_and_nothing_is_stored(string json, string says)
+    {
+        var store = new InMemoryRawStore();
+        var intake = new IntakeService(store, new InMemoryFieldHintSource());
+
+        var accept = () => intake.AcceptAsync(Qc, Body(json), cancellationToken: TestContext.Current.CancellationToken);
+
+        (await accept.Should().ThrowAsync<UnstorableDocumentException>()).Which.Message.Should().Contain(says);
+        (await CountStoredAsync(store)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_body_is_accepted_at_the_intake_depth_and_refused_one_level_deeper()
+    {
+        var store = new InMemoryRawStore();
+        var intake = new IntakeService(store, new InMemoryFieldHintSource());
+        static string Nested(int depth) => string.Concat(Enumerable.Repeat("""{"a":""", depth - 1)) + """{"a":[]}""" + new string('}', depth - 1);
+
+        await intake.AcceptAsync(Qc, Body(Nested(DocumentBody.MaxIntakeDepth - 1)), cancellationToken: TestContext.Current.CancellationToken);
+        var tooDeep = () => intake.AcceptAsync(Qc, Body(Nested(DocumentBody.MaxIntakeDepth)), cancellationToken: TestContext.Current.CancellationToken);
+
+        var refused = (await tooDeep.Should().ThrowAsync<UnstorableDocumentException>()).Which;
+        refused.Reason.Should().Be(UnstorableReason.NestedTooDeep);
+        refused.Message.Should().Contain($"{DocumentBody.MaxIntakeDepth} levels");
+        (await CountStoredAsync(store)).Should().Be(1);
+    }
+
     [Fact]
     public async Task A_record_key_that_carries_a_nul_character_is_refused_when_accepting_and_when_retiring()
     {

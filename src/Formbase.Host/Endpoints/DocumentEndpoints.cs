@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Formbase.Core;
+using Formbase.Core.Errors;
 using Formbase.Core.Primitives;
 using Formbase.Host.Contracts;
 using Microsoft.AspNetCore.Mvc;
@@ -137,6 +138,13 @@ internal static class DocumentEndpoints
         catch (JsonException ex)
         {
             return Problem($"The request body is not valid JSON: {ex.Message}");
+        }
+        catch (InvalidOperationException)
+        {
+            // Not a JsonException, and only this: to refuse a name given twice the parser reads every property name
+            // as text, and a name holding half of a surrogate pair cannot be read as one. The same half pair in a
+            // string value parses and is refused by intake; a name is answered the same way.
+            throw new UnstorableDocumentException("a property name", UnstorableReason.UnpairedSurrogate);
         }
 
         var id = await engine.AcceptAsync(FormTypeRef.Create(type), body, idempotencyId, key, cancellationToken)

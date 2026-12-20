@@ -103,15 +103,15 @@ public sealed class IntakeService : IIntakeService
     }
 
     /// <summary>
-    /// Refuses what a durable store may not be able to hold, before any store is asked — the same on every store
+    /// Refuses what a durable store may not be able to hold, or an ordinary reader be handed back, before any store is asked — the same on every store
     /// (<see cref="UnstorableDocumentException"/>). A batch is checked in full before the first append, so a refused
     /// batch stores nothing.
     /// </summary>
     private static void EnsureStorable(DocumentBody? body, RecordKey? recordKey)
     {
-        if (body?.FindNulCharacter() is { } at)
+        if (body?.FindUnstorable() is { } found)
         {
-            throw new UnstorableDocumentException(at);
+            throw new UnstorableDocumentException(found.Location, found.Reason);
         }
 
         if (recordKey is { Value: var key } && key.Contains('\0', StringComparison.Ordinal))

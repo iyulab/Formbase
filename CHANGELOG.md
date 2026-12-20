@@ -2,7 +2,23 @@
 
 ## Unreleased
 
+### Fixed
+
+- A document nested nearly as deep as intake accepted (seen at 63 and 64 levels) was stored and then could not be read:
+  `GET /documents/{id}` answered `500` for the deepest, and so did every page of its form type's stream that held one — one such document made
+  `GET /formtypes/{type}/documents` and the MCP door's `list_documents` unreadable for that form type. Stored
+  documents of any depth now read back over HTTP. (A reader needs to allow the depth it is handed: a body 64 deep
+  sits 67 deep in a page. Through the MCP door a document stored that deep still answers a tool error — the protocol
+  library limits the depth of a whole message.)
+- A string or property name holding half of a surrogate pair (`"\ud800"`) answered `500`. It is refused with `400`
+  `/problems/invalid-document`, as U+0000 is: no store can hold it as text.
+
 ### Changed
+
+- **Breaking**: a document may nest objects and arrays at most 32 levels deep (was 64, the parser's limit). A deeper
+  one is refused with `400` `/problems/invalid-document`, naming where. Documents already stored are unaffected.
+  `Formbase.Core`: `DocumentBody.MaxIntakeDepth`, and `DocumentBody.FindNulCharacter()` is replaced by
+  `FindUnstorable()`, which also reports this and the surrogate case (`UnstorableDocumentException.Reason`).
 
 - `Formbase.Postgres` states the PostgreSQL it supports: 15 or later. Its live contract now runs on PostgreSQL 15 and 19,
   the oldest supported major and the newest released one (it ran on 16 only); the test image can be set with

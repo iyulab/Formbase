@@ -2,7 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Formbase.Core.Ports;
+using Formbase.Core.Primitives;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Formbase.Host.Tests;
 
@@ -19,10 +22,12 @@ namespace Formbase.Host.Tests;
 /// </summary>
 public sealed class DocumentSurfaceTests : IClassFixture<WebApplicationFactory<Program>>
 {
+    private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
 
     public DocumentSurfaceTests(WebApplicationFactory<Program> factory)
     {
+        _factory = factory;
         _client = factory.CreateClient();
     }
 
@@ -357,6 +362,123 @@ public sealed class DocumentSurfaceTests : IClassFixture<WebApplicationFactory<P
         problem.GetProperty("detail").GetString().Should().Contain("U+0000");
         var stream = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/documents", TestContext.Current.CancellationToken));
         stream.GetProperty("documents").GetArrayLength().Should().Be(0);
+    }
+
+    /// <summary>
+    /// A string or property name with half of a surrogate pair is JSON a parser reads and no store can hold as text
+    /// (PostgreSQL's <c>jsonb</c> refuses it). It is the caller's to fix, like U+0000 — not a 500.
+    /// </summary>
+    [Theory]
+    [InlineData("""{"lot":"L\ud800"}""")]
+    [InlineData("""{"lot":"\udc00-1"}""")]
+    [InlineData("""{"l\ud800ot":"L-1"}""")]
+    [InlineData("""{"rows":[{"lot":"x\ud800"}]}""")]
+    public async Task A_document_with_an_unpaired_surrogate_is_a_400_and_nothing_is_stored(string body)
+    {
+        var type = $"sur{Guid.NewGuid():N}";
+
+        var response = await PostAsync(type, body);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var problem = await ReadAsync(response);
+        problem.GetProperty("type").GetString().Should().Be("/problems/invalid-document");
+        problem.GetProperty("detail").GetString().Should().Contain("surrogate");
+        var stream = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/documents", TestContext.Current.CancellationToken));
+        stream.GetProperty("documents").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_document_with_a_whole_surrogate_pair_is_stored()
+    {
+        var response = await PostAsync($"sur{Guid.NewGuid():N}", """{"lot":"\ud83d\ude00"}""");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    /// <summary>
+    /// What intake accepts, every read gives back — to a reader with ordinary settings. A document nested as deep
+    /// as the parser allows (64) used to be stored and then answer 500 when read, and, read as part of its form
+    /// type's stream, made the whole stream answer 500: the response wraps the body a few levels down under the same
+    /// limit. Intake now takes half of that, and these reads use the default reader on purpose.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(DocumentBody.MaxIntakeDepth)]
+    public async Task A_document_as_deep_as_intake_accepts_reads_back_alone_and_in_its_stream(int depth)
+    {
+        var type = $"deep{Guid.NewGuid():N}";
+        var body = Nested(depth);
+
+        var accepted = await PostAsync(type, body);
+        accepted.StatusCode.Should().Be(HttpStatusCode.Created, await accepted.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var id = (await ReadAsync(accepted)).GetProperty("documentId").GetString();
+
+        var single = await _client.GetAsync($"/documents/{id}", TestContext.Current.CancellationToken);
+        single.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadAsync(single)).GetProperty("body").GetRawText().Should().Be(body);
+
+        var stream = await _client.GetAsync($"/formtypes/{type}/documents", TestContext.Current.CancellationToken);
+        stream.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadAsync(stream)).GetProperty("documents").GetArrayLength().Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(DocumentBody.MaxIntakeDepth + 1, "/problems/invalid-document")]
+    [InlineData(DocumentBody.MaxDepth, "/problems/invalid-document")]
+    [InlineData(DocumentBody.MaxDepth + 1, "/problems/invalid-request")]
+    public async Task A_document_nested_deeper_than_intake_accepts_is_a_400_and_nothing_is_stored(int depth, string problemType)
+    {
+        var type = $"deep{Guid.NewGuid():N}";
+
+        var response = await PostAsync(type, Nested(depth));
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        (await ReadAsync(response)).GetProperty("type").GetString().Should().Be(problemType);
+        var stream = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/documents", TestContext.Current.CancellationToken));
+        stream.GetProperty("documents").GetArrayLength().Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Arrays_count_toward_the_depth_a_document_may_have()
+    {
+        var tooDeep = """{"a":""" + new string('[', DocumentBody.MaxIntakeDepth) + new string(']', DocumentBody.MaxIntakeDepth) + "}";
+
+        var response = await PostAsync($"deep{Guid.NewGuid():N}", tooDeep);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ReadAsync(response)).GetProperty("detail").GetString().Should().Contain("nested deeper");
+    }
+
+    /// <summary>
+    /// A store may hold documents accepted before intake had its own limit — as deep as the parser reads. They are
+    /// history and must come back: one of them used to make every page of its stream answer 500.
+    /// </summary>
+    [Fact]
+    public async Task A_document_stored_before_the_intake_limit_still_reads_back_alone_and_in_its_stream()
+    {
+        var type = $"deep{Guid.NewGuid():N}";
+        var body = Nested(DocumentBody.MaxDepth);
+        var id = DocumentId.New();
+        await _factory.Services.GetRequiredService<IRawStore>().AppendAsync(
+            FormTypeRef.Create(type), id, DocumentBody.Parse(body), cancellationToken: TestContext.Current.CancellationToken);
+
+        var single = await _client.GetAsync($"/documents/{id.Value}", TestContext.Current.CancellationToken);
+        var stream = await _client.GetAsync($"/formtypes/{type}/documents", TestContext.Current.CancellationToken);
+
+        single.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ReadDeepAsync(single)).GetProperty("body").GetRawText().Should().Be(body);
+        stream.StatusCode.Should().Be(HttpStatusCode.OK, "one stored document must not make its form type's stream unreadable");
+        (await ReadDeepAsync(stream)).GetProperty("documents").GetArrayLength().Should().Be(1);
+    }
+
+    private static string Nested(int depth) => string.Concat(Enumerable.Repeat("""{"a":""", depth - 1)) + """{"a":1}""" + new string('}', depth - 1);
+
+    // A reader's own depth limit is the reader's: the default (64) is below what a page holding a body 64 deep needs.
+    private static async Task<JsonElement> ReadDeepAsync(HttpResponseMessage response)
+    {
+        var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        using var document = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = DocumentBody.MaxDepth + 16 });
+        return document.RootElement.Clone();
     }
 
     [Fact]

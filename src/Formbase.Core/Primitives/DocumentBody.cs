@@ -20,10 +20,26 @@ public sealed class DocumentBody
     private DocumentBody(JsonElement root) => Root = root;
 
     /// <summary>
-    /// The options a body is parsed with: duplicate property names are refused while reading, so a
-    /// caller parsing a body itself can refuse it the same way.
+    /// How deeply a body can nest objects and arrays and still be read at all — by this parser, from a request or
+    /// back from a store. Whatever writes a body out inside something else (a response, a page of a stream) has to
+    /// allow this much plus its own wrapping.
     /// </summary>
-    public static JsonDocumentOptions ParseOptions { get; } = new() { AllowDuplicateProperties = false };
+    public const int MaxDepth = 64;
+
+    /// <summary>
+    /// How deeply a body may nest to be accepted. Half of <see cref="MaxDepth"/>, which is also the limit most JSON
+    /// readers and the MCP SDK apply to a whole message: a stored document comes back wrapped — in a page of its
+    /// stream, in a tool result, in whatever a consumer builds around it — and one that fills the limit by itself
+    /// is a document no ordinary reader can be handed.
+    /// </summary>
+    public const int MaxIntakeDepth = 32;
+
+    /// <summary>
+    /// The options a body is parsed with: duplicate property names and nesting deeper than
+    /// <see cref="MaxDepth"/> are refused while reading, so a caller parsing a body itself can refuse it the same way.
+    /// Intake refuses more (<see cref="FindUnstorable()"/>); a store reads back what it already holds with these.
+    /// </summary>
+    public static JsonDocumentOptions ParseOptions { get; } = new() { AllowDuplicateProperties = false, MaxDepth = MaxDepth };
 
     /// <summary>Wraps a JSON element, detaching it from its owning document.</summary>
     /// <exception cref="ArgumentException">An object in <paramref name="element"/> names a property twice.</exception>
@@ -41,8 +57,17 @@ public sealed class DocumentBody
     /// <exception cref="JsonException">The text is not JSON, or an object in it names a property twice.</exception>
     public static DocumentBody Parse(string json)
     {
-        using var document = JsonDocument.Parse(json, ParseOptions);
-        return new DocumentBody(document.RootElement.Clone());
+        try
+        {
+            using var document = JsonDocument.Parse(json, ParseOptions);
+            return new DocumentBody(document.RootElement.Clone());
+        }
+        catch (InvalidOperationException ex)
+        {
+            // The parser reads property names as text to compare them, and answers a name holding half of a
+            // surrogate pair with this instead of a JsonException.
+            throw new JsonException("A property name carries half of a surrogate pair and cannot be read as text.", ex);
+        }
     }
 
     private static string? FindDuplicate(JsonElement element, string path = "$")
@@ -53,8 +78,14 @@ public sealed class DocumentBody
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var property in element.EnumerateObject())
                 {
-                    var at = $"{path}.{property.Name}";
-                    if (!seen.Add(property.Name))
+                    // A name that cannot be read as text is not compared: FindUnstorable refuses it at intake.
+                    if (!TryReadName(property, out var name))
+                    {
+                        continue;
+                    }
+
+                    var at = $"{path}.{name}";
+                    if (!seen.Add(name))
                     {
                         return at;
                     }
@@ -85,29 +116,46 @@ public sealed class DocumentBody
     }
 
     /// <summary>
-    /// Where the body first carries the character U+0000 — in a string value or a property name — as a JSON
-    /// path, or <see langword="null"/> when it carries none. JSON allows the character (as <c>\u0000</c>), but a
-    /// durable store may not be able to hold it (PostgreSQL's <c>jsonb</c> cannot), so intake refuses it.
+    /// Where the body first carries something intake refuses, and what it is — or <see langword="null"/> when it
+    /// carries none. In a string value or a property name: the character U+0000, and half of a surrogate pair
+    /// (<c>\ud800</c> with no low half after it) — JSON allows both as escapes, but PostgreSQL's <c>jsonb</c> holds
+    /// neither. And nesting deeper than <see cref="MaxIntakeDepth"/>.
     /// </summary>
-    public string? FindNulCharacter() => FindNul(Root, "$");
+    public Unstorable? FindUnstorable() => FindUnstorable(Root, "$", 1);
 
-    private static string? FindNul(JsonElement element, string path)
+    private static Unstorable? FindUnstorable(JsonElement element, string path, int depth)
     {
+        if (element.ValueKind is JsonValueKind.Object or JsonValueKind.Array && depth > MaxIntakeDepth)
+        {
+            return new Unstorable(path, UnstorableReason.NestedTooDeep);
+        }
+
         switch (element.ValueKind)
         {
             case JsonValueKind.String:
-                return element.GetString()!.Contains('\0', StringComparison.Ordinal) ? path : null;
+                if (!TryReadString(element, out var text))
+                {
+                    return new Unstorable(path, UnstorableReason.UnpairedSurrogate);
+                }
+
+                return text.Contains('\0', StringComparison.Ordinal) ? new Unstorable(path, UnstorableReason.NulCharacter) : null;
 
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
                 {
-                    // The path shows the character as the JSON escape, since written out it would be invisible.
-                    if (property.Name.Contains('\0', StringComparison.Ordinal))
+                    if (!TryReadName(property, out var name))
                     {
-                        return $"{path}.{property.Name.Replace("\0", "\\u0000", StringComparison.Ordinal)}";
+                        // The name cannot be written out, so the path stops at the object that holds it.
+                        return new Unstorable($"a property name in {path}", UnstorableReason.UnpairedSurrogate);
                     }
 
-                    if (FindNul(property.Value, $"{path}.{property.Name}") is { } nested)
+                    // The path shows the character as the JSON escape, since written out it would be invisible.
+                    if (name.Contains('\0', StringComparison.Ordinal))
+                    {
+                        return new Unstorable($"{path}.{name.Replace("\0", "\\u0000", StringComparison.Ordinal)}", UnstorableReason.NulCharacter);
+                    }
+
+                    if (FindUnstorable(property.Value, $"{path}.{name}", depth + 1) is { } nested)
                     {
                         return nested;
                     }
@@ -119,7 +167,7 @@ public sealed class DocumentBody
                 var index = 0;
                 foreach (var item in element.EnumerateArray())
                 {
-                    if (FindNul(item, $"{path}[{index++}]") is { } nested)
+                    if (FindUnstorable(item, $"{path}[{index++}]", depth + 1) is { } nested)
                     {
                         return nested;
                     }
@@ -132,6 +180,54 @@ public sealed class DocumentBody
         }
     }
 
+    // System.Text.Json validates the UTF-8 it reads but not the \uXXXX escapes: an escaped half pair parses, and
+    // turning it into a string is where it is refused (InvalidOperationException). There is no way to ask ahead.
+    private static bool TryReadString(JsonElement element, out string text)
+    {
+        try
+        {
+            text = element.GetString()!;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            text = string.Empty;
+            return false;
+        }
+    }
+
+    private static bool TryReadName(JsonProperty property, out string name)
+    {
+        try
+        {
+            name = property.Name;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            name = string.Empty;
+            return false;
+        }
+    }
+
     /// <summary>Serializes the body back to its raw JSON text.</summary>
     public string ToJsonString() => Root.GetRawText();
 }
+
+/// <summary>Why intake refuses a document body.</summary>
+public enum UnstorableReason
+{
+    /// <summary>The character U+0000.</summary>
+    NulCharacter,
+
+    /// <summary>Half of a surrogate pair with no other half beside it.</summary>
+    UnpairedSurrogate,
+
+    /// <summary>Objects and arrays nested deeper than <see cref="DocumentBody.MaxIntakeDepth"/>.</summary>
+    NestedTooDeep,
+}
+
+/// <summary>Something in a document body that intake refuses.</summary>
+/// <param name="Location">Where it is: a JSON path, or the object whose property name carries it.</param>
+/// <param name="Reason">What it is.</param>
+public readonly record struct Unstorable(string Location, UnstorableReason Reason);

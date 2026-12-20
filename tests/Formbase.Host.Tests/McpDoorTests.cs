@@ -383,6 +383,29 @@ public sealed class McpDoorTests : IClassFixture<WebApplicationFactory<Program>>
         Text(byId).Should().Contain("undeclared_field").And.Contain(type);
     }
 
+    // A document nested as deep as intake accepts is stored; the door has to give it back, alone and in its stream.
+    [Fact]
+    public async Task A_document_as_deep_as_intake_accepts_comes_back_through_the_door()
+    {
+        const int depth = Formbase.Core.Primitives.DocumentBody.MaxIntakeDepth;
+        var host = Door();
+        var type = $"mcp{Guid.NewGuid():N}"[..14];
+        using var rest = Authorized(host);
+        var body = string.Concat(Enumerable.Repeat("""{"a":""", depth - 1)) + """{"a":1}""" + new string('}', depth - 1);
+        var accepted = await rest.PostAsync($"/formtypes/{type}/documents", new StringContent(body, Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
+        accepted.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = accepted.Headers.Location!.ToString().Split('/')[^1];
+        await using var client = await McpAsync(host, Key);
+        var ct = TestContext.Current.CancellationToken;
+
+        var listed = await client.CallToolAsync("list_documents", new Dictionary<string, object?> { ["type"] = type }, cancellationToken: ct);
+        var byId = await client.CallToolAsync("get_document", new Dictionary<string, object?> { ["id"] = id }, cancellationToken: ct);
+
+        listed.IsError.Should().NotBe(true, Text(listed));
+        byId.IsError.Should().NotBe(true, Text(byId));
+        Text(byId).Should().Contain(new string('}', depth));
+    }
+
     [Fact]
     public async Task What_the_rest_api_refuses_about_documents_is_the_tools_error_in_the_same_words()
     {
