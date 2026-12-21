@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `MorphDB.Client` 0.44.3 (was 0.44.2; same client code), and `docker-compose.yml` runs MorphDB 0.44.3, which
+  answers `503` instead of `500` to a request it could not carry to its database.
+
 ## 0.41.0
 
 A fix release for projection runs, with one breaking change for a custom `IProjectionState`. A run its caller gave up
