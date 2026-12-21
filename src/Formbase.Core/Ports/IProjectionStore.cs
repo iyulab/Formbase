@@ -20,19 +20,17 @@ public interface IProjectionStore
     Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Leaves the table with exactly <paramref name="schema"/>'s shape and no rows — what a rebuild
-    /// refills. A store whose tables carry things the projection does not own keeps the table itself
-    /// and reshapes it in place, so they survive the rebuild: a MorphDB table's row-level security
-    /// policies, webhooks and subscriptions are bound to the table, and dropping it removes them
-    /// silently. A store with nothing attached to a table may drop and recreate it, which is what this
-    /// default does.
+    /// Leaves the table with exactly <paramref name="schema"/>'s shape and keeps its rows — what a rebuild
+    /// then rewrites record by record (<see cref="ReplaceRowsAsync"/>), so a reader of the table never sees it
+    /// emptied: each record is as the last projection left it or as this one writes it. A column that keeps its
+    /// name and type keeps its values, a change of nullability alone included; a column added or retyped is
+    /// empty until its rows are written again, and a column no longer declared goes. A table that does not
+    /// exist is created. A store whose tables carry things the projection does not own keeps the table itself,
+    /// so they survive: a MorphDB table's row-level security policies, webhooks and subscriptions are bound to it.
+    /// A column that may not be empty is refused while a row has no value in it — the projector declares new
+    /// columns nullable while it rewrites the rows and requires them after.
     /// </summary>
-    async Task ResetTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(schema);
-        await DropTableAsync(schema.TableName, cancellationToken).ConfigureAwait(false);
-        await CreateTableAsync(schema, cancellationToken).ConfigureAwait(false);
-    }
+    Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default);
 
     /// <summary>Inserts rows into an existing table; returns the number inserted.</summary>
     Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default);

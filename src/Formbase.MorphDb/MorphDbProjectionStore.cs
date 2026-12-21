@@ -29,7 +29,7 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     /// </summary>
     private const int InsertChunkBytes = 4_000_000;
 
-    /// <summary>How many values one lookup names: a body, not a query string, carries them.</summary>
+    /// <summary>How many keys, or documents, one replace request names to remove.</summary>
     private const int LookupChunkSize = 500;
 
     /// <summary>MorphDB returns at most this many rows per request, so a wider window takes several.</summary>
@@ -70,8 +70,8 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
         TranslatedSchema(async () => { await CreateTableCoreAsync(schema, cancellationToken).ConfigureAwait(false); return true; });
 
-    public Task ResetTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
-        TranslatedSchema(async () => { await ResetTableCoreAsync(schema, cancellationToken).ConfigureAwait(false); return true; });
+    public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
+        TranslatedSchema(async () => { await ShapeTableCoreAsync(schema, cancellationToken).ConfigureAwait(false); return true; });
 
     public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
         Translated(() => BulkInsertCoreAsync(tableName, rows, cancellationToken));
@@ -195,19 +195,19 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     }
 
     /// <summary>
-    /// Refreshes the table in place, as PostgreSQL refreshes a materialized view: its rows are deleted and
-    /// its columns, declared indexes and declared relations are brought to the schema, but the table stays
-    /// the same table — so what MorphDB binds to it (row-level security policies, webhooks, real-time
-    /// subscriptions) survives the rebuild. Dropping it removed them without a word, which opened a table
-    /// its policies had closed. A column whose shape is unchanged is kept as it is, so a policy that names
-    /// it keeps naming it; a changed one is dropped and added again, and if MorphDB will not drop it (a
-    /// policy depends on it) the rebuild fails rather than leaving the table open.
+    /// Reshapes the table in place and keeps its rows: its columns, declared indexes and declared relations
+    /// are brought to the schema, but the table stays the same table — so what MorphDB binds to it (row-level
+    /// security policies, webhooks, real-time subscriptions) survives the rebuild, and a reader goes on seeing
+    /// the last projection's rows while the rebuild rewrites them. A column whose shape is unchanged is kept as
+    /// it is, so a policy that names it keeps naming it; one where only whether it may be empty changed is
+    /// altered in place, keeping its values; any other change drops it and adds it again, and if MorphDB will
+    /// not drop it (a policy depends on it) the rebuild fails rather than leaving the table open.
     /// <para>
     /// A table that carries no owner mark — built before marks existed — is replaced as before: MorphDB
     /// cannot add the mark to a table in place, and the rebuild is what marks it.
     /// </para>
     /// </summary>
-    private async Task ResetTableCoreAsync(TableSchema schema, CancellationToken cancellationToken)
+    private async Task ShapeTableCoreAsync(TableSchema schema, CancellationToken cancellationToken)
     {
         var existing = await _client.Schema.GetTableAsync(schema.TableName, cancellationToken).ConfigureAwait(false);
         if (existing is null || (_owner is not null && !existing.Metadata.ContainsKey(OwnerKey)))
@@ -218,12 +218,6 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         }
 
         await EnsureOwnedHereAsync(existing, cancellationToken).ConfigureAwait(false);
-
-        // Every projected row carries its document, so this selects them all.
-        await _client.Batch.DeleteManyAsync(
-            schema.TableName,
-            [new Filter { Column = ProjectionSystemColumns.DocumentId, Operator = MorphOperator.IsNotNull }],
-            cancellationToken).ConfigureAwait(false);
 
         // Relations this table declared (it is their parent) go first: a relation holds the column it names.
         var declared = (schema.Relations ?? []).Where(r => r.Kind == RelationKind.Child).ToList();
@@ -244,6 +238,16 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         {
             if (wanted.TryGetValue(column.Name, out var want) && SameShape(column, want))
             {
+                kept.Add(column.Name);
+                continue;
+            }
+
+            if (want is not null && SameValues(column, want))
+            {
+                // Only whether it may be empty changed: changed in place, so its values stay.
+                // The change names the table's schema version, which each change before it in this pass moved on.
+                var version = (await _client.Schema.GetTableAsync(schema.TableName, cancellationToken).ConfigureAwait(false))!.Version;
+                await _client.Schema.AlterColumnAsync(schema.TableName, column.Name, new AlterColumnRequest { Nullable = want.Nullable, Version = version }, cancellationToken).ConfigureAwait(false);
                 kept.Add(column.Name);
                 continue;
             }
@@ -276,8 +280,11 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     private static bool IsProjected(ColumnInfo column) => !column.Name.StartsWith('_');
 
     private static bool SameShape(ColumnInfo existing, CreateColumnRequest wanted) =>
+        SameValues(existing, wanted) && existing.Nullable == wanted.Nullable;
+
+    /// <summary>Whether the column holds the same values either way — all of its shape but whether it may be empty.</summary>
+    private static bool SameValues(ColumnInfo existing, CreateColumnRequest wanted) =>
         string.Equals(existing.Type, wanted.Type, StringComparison.OrdinalIgnoreCase)
-        && existing.Nullable == wanted.Nullable
         && SameLookup(existing.Lookup, wanted.Lookup);
 
     private static bool SameLookup(LookupConfig? a, LookupConfig? b) =>
@@ -637,10 +644,13 @@ public sealed class MorphDbProjectionStore : IProjectionStore
     }
 
     /// <summary>
-    /// MorphDB deletes by record id only, so the rows to remove are found first — the keys and the
-    /// documents named a chunk at a time, however many a run brings forward — and deleted in batches,
-    /// then the new rows inserted. Neither step spans the other in a transaction; a retry after a
-    /// failure between them is safe because the call is idempotent.
+    /// Each record's removal and its new rows travel in one replace request, which MorphDB applies in one
+    /// transaction: a reader of the table sees a record as it was or as it is now, never gone in between.
+    /// A record is its key when the call removes that key, else its document; a document the call removes
+    /// rides with the record its new rows belong to, so a later request never removes rows an earlier one
+    /// just wrote. Records are packed into requests under the same row and byte bounds as an insert, and
+    /// a record whose rows alone pass them (a long repeated section) is split — its removal goes with the
+    /// first part, so for that record alone a reader may see some of its new rows before the rest.
     /// </summary>
     private async Task<int> ReplaceRowsCoreAsync(
         string tableName,
@@ -653,51 +663,165 @@ public sealed class MorphDbProjectionStore : IProjectionStore
         ArgumentNullException.ThrowIfNull(removeDocuments);
         ArgumentNullException.ThrowIfNull(rows);
 
-        var ids = new HashSet<Guid>();
-        await FindAsync(tableName, ProjectionSystemColumns.RecordKey, removeKeys.Select(k => (object)k.Value), ids, cancellationToken).ConfigureAwait(false);
-        await FindAsync(tableName, ProjectionSystemColumns.DocumentId, removeDocuments.Select(d => (object)d.Value), ids, cancellationToken).ConfigureAwait(false);
-
-        foreach (var chunk in ids.Chunk(InsertChunkSize))
+        var inserted = 0;
+        foreach (var request in ReplaceRequests(removeKeys, removeDocuments, await WritableAsync(tableName, rows, cancellationToken).ConfigureAwait(false)))
         {
-            var response = await _client.Batch.ExecuteAsync(
-                new BatchRequest { Operations = [.. chunk.Select(id => new BatchOperation { Method = BatchMethod.Delete, Table = tableName, Id = id })] },
-                cancellationToken).ConfigureAwait(false);
-            if (response.FailureCount > 0)
+            List<IReadOnlyList<Filter>> remove = [];
+            if (request.Keys.Count > 0)
             {
-                var reason = response.Results.FirstOrDefault(r => !r.Success)?.Error ?? "unknown";
-                throw new InvalidOperationException(
-                    $"MorphDB refused to delete {response.FailureCount} of {chunk.Length} rows from '{tableName}': {reason}");
+                remove.Add([new Filter { Column = ProjectionSystemColumns.RecordKey, Operator = MorphOperator.In, Value = request.Keys }]);
+            }
+
+            if (request.Documents.Count > 0)
+            {
+                remove.Add([new Filter { Column = ProjectionSystemColumns.DocumentId, Operator = MorphOperator.In, Value = request.Documents }]);
+            }
+
+            try
+            {
+                var result = await _client.Batch.ReplaceAsync(tableName, remove, request.Rows, cancellationToken).ConfigureAwait(false);
+                inserted += result.Inserted;
+            }
+            catch (MorphDBValidationException refused) when (RefusedRow(refused, request.Rows) is { } row)
+            {
+                row.TryGetValue(ProjectionSystemColumns.DocumentId, out var document);
+                row.TryGetValue(ProjectionSystemColumns.RecordKey, out var record);
+                throw new ProjectionRowRefusedException(document?.ToString(), record?.ToString(), tableName, refused.Message, refused);
             }
         }
 
-        return await BulkInsertAsync(tableName, rows, cancellationToken).ConfigureAwait(false);
+        return inserted;
+    }
+
+    /// <summary>What one replace request removes and inserts.</summary>
+    private sealed record ReplaceRequest(List<string> Keys, List<string> Documents, List<IDictionary<string, object?>> Rows);
+
+    /// <summary>The removals and rows of one record, kept together in one request.</summary>
+    private sealed class ReplaceUnit
+    {
+        public string? Key { get; init; }
+
+        public List<string> Documents { get; } = [];
+
+        public List<IDictionary<string, object?>> Rows { get; } = [];
     }
 
     /// <summary>
-    /// Adds to <paramref name="ids"/> the rows whose <paramref name="column"/> holds one of the values.
-    /// The values travel in a request body (a condition tree), a chunk at a time: one request per value
-    /// costs a round trip for every document a run brings forward, and a query string cannot hold a chunk.
+    /// Groups the call into records (<see cref="ReplaceRowsCoreAsync"/>) and packs them into requests, in
+    /// the order the rows came: no request names more than <see cref="LookupChunkSize"/> keys or documents,
+    /// or more rows or bytes than an insert chunk.
     /// </summary>
-    private async Task FindAsync(string tableName, string column, IEnumerable<object> values, HashSet<Guid> ids, CancellationToken cancellationToken)
+    private static IEnumerable<ReplaceRequest> ReplaceRequests(
+        IReadOnlyCollection<RecordKey> removeKeys,
+        IReadOnlyCollection<DocumentId> removeDocuments,
+        List<IDictionary<string, object?>> rows)
     {
-        foreach (var chunk in values.Chunk(LookupChunkSize))
+        var keys = removeKeys.Select(k => k.Value).ToHashSet(StringComparer.Ordinal);
+        var documents = removeDocuments.Select(d => d.Value.ToString("D")).ToHashSet(StringComparer.Ordinal);
+        var units = new List<ReplaceUnit>();
+        var byKey = new Dictionary<string, ReplaceUnit>(StringComparer.Ordinal);
+        var byDocument = new Dictionary<string, ReplaceUnit>(StringComparer.Ordinal);
+
+        ReplaceUnit UnitOf(string? key, string? document)
         {
-            for (var page = 1; ; page++)
+            if (key is not null && keys.Contains(key))
             {
-                var request = new QueryRequest
+                if (!byKey.TryGetValue(key, out var keyed))
                 {
-                    Where = new Filter { Column = column, Operator = MorphOperator.In, Value = chunk },
-                    Select = [column],
-                    PageSize = MaxPageSize,
-                    Page = page,
-                };
-                var paged = await _client.Data.QueryAsync(tableName, request, cancellationToken).ConfigureAwait(false);
-                ids.UnionWith(paged.Data.Select(record => record.Id));
-                if (!paged.Pagination.HasNext)
-                {
-                    break;
+                    keyed = new ReplaceUnit { Key = key };
+                    byKey[key] = keyed;
+                    units.Add(keyed);
                 }
+
+                if (document is not null)
+                {
+                    byDocument.TryAdd(document, keyed);
+                }
+
+                return keyed;
             }
+
+            if (document is not null && byDocument.TryGetValue(document, out var known))
+            {
+                return known;
+            }
+
+            var unit = new ReplaceUnit();
+            units.Add(unit);
+            if (document is not null)
+            {
+                byDocument[document] = unit;
+            }
+
+            return unit;
+        }
+
+        foreach (var row in rows)
+        {
+            row.TryGetValue(ProjectionSystemColumns.RecordKey, out var key);
+            row.TryGetValue(ProjectionSystemColumns.DocumentId, out var document);
+            UnitOf(key?.ToString(), document?.ToString()).Rows.Add(row);
+        }
+
+        foreach (var key in keys)
+        {
+            UnitOf(key, null);
+        }
+
+        foreach (var document in documents)
+        {
+            if (!byDocument.TryGetValue(document, out var unit))
+            {
+                unit = new ReplaceUnit();
+                units.Add(unit);
+                byDocument[document] = unit;
+            }
+
+            unit.Documents.Add(document);
+        }
+
+        var request = new ReplaceRequest([], [], []);
+        var bytes = 0L;
+        foreach (var unit in units)
+        {
+            var size = unit.Rows.Sum(ValueBytes);
+            var full = request.Keys.Count + (unit.Key is null ? 0 : 1) > LookupChunkSize
+                || request.Documents.Count + unit.Documents.Count > LookupChunkSize
+                || request.Rows.Count + unit.Rows.Count > InsertChunkSize
+                || bytes + size > InsertChunkBytes;
+            if (full && (request.Keys.Count > 0 || request.Documents.Count > 0 || request.Rows.Count > 0))
+            {
+                yield return request;
+                request = new ReplaceRequest([], [], []);
+                bytes = 0;
+            }
+
+            if (unit.Key is not null)
+            {
+                request.Keys.Add(unit.Key);
+            }
+
+            request.Documents.AddRange(unit.Documents);
+            foreach (var row in unit.Rows)
+            {
+                // Only a record that alone passes the bounds gets here with a full request: the rest of it
+                // goes on in the next, without removals, so they do not take back the part just written.
+                var rowSize = ValueBytes(row);
+                if (request.Rows.Count > 0 && (request.Rows.Count == InsertChunkSize || bytes + rowSize > InsertChunkBytes))
+                {
+                    yield return request;
+                    request = new ReplaceRequest([], [], []);
+                    bytes = 0;
+                }
+
+                request.Rows.Add(row);
+                bytes += rowSize;
+            }
+        }
+
+        if (request.Keys.Count > 0 || request.Documents.Count > 0 || request.Rows.Count > 0)
+        {
+            yield return request;
         }
     }
 

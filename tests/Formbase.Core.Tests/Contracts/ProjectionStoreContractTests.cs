@@ -901,4 +901,70 @@ public abstract class ProjectionStoreContractTests
 
         await act.Should().ThrowAsync<Exception>();
     }
+
+    private TableSchema ShapedSchema(params ColumnDef[] columns) =>
+        new(TableName, [.. ProjectionSystemColumns.All, new ColumnDef("v", ColumnType.Integer), .. columns]);
+
+    /// <summary>
+    /// A rebuild reshapes the table and rewrites it record by record, so a reader never finds it empty: the
+    /// rows stay, a column that keeps its name and type keeps its values, a retyped or added one is empty
+    /// until the rows are written again, and one no longer declared goes.
+    /// </summary>
+    [Fact]
+    public async Task Shaping_a_table_keeps_its_rows_and_the_values_of_unchanged_columns()
+    {
+        var store = CreateStore();
+        await store.CreateTableAsync(ShapedSchema(new ColumnDef("w", ColumnType.Text), new ColumnDef("gone", ColumnType.Text)), TestContext.Current.CancellationToken);
+        var row = new Dictionary<string, object?>(ProjectedRow(DocumentId.New(), "k1", 7), StringComparer.Ordinal) { ["w"] = "12", ["gone"] = "x" };
+        await store.BulkInsertAsync(TableName, [row], TestContext.Current.CancellationToken);
+
+        await store.ShapeTableAsync(ShapedSchema(new ColumnDef("w", ColumnType.Integer), new ColumnDef("added", ColumnType.Text)), TestContext.Current.CancellationToken);
+
+        var rows = await store.QueryAsync(TableName, QuerySpec.All, TestContext.Current.CancellationToken);
+        Values(rows).Should().Equal(7L);
+        rows[0][ProjectionSystemColumns.RecordKey].Should().Be("k1");
+        rows[0].GetValueOrDefault("w").Should().BeNull("a retyped column is empty until its row is written again");
+        rows[0].GetValueOrDefault("added").Should().BeNull();
+        rows[0].Should().NotContainKey("gone");
+        await store.DropTableAsync(TableName, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Shaping_a_missing_table_creates_it()
+    {
+        var store = CreateStore();
+
+        await store.ShapeTableAsync(ProjectedSchema(), TestContext.Current.CancellationToken);
+        await store.BulkInsertAsync(TableName, [ProjectedRow(DocumentId.New(), null, 1)], TestContext.Current.CancellationToken);
+
+        Values(await store.QueryAsync(TableName, QuerySpec.All, TestContext.Current.CancellationToken)).Should().Equal(1L);
+        await store.DropTableAsync(TableName, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>
+    /// A column that may not be empty is added empty first and required once every row has a value — the
+    /// order a rebuild follows. Requiring it while a row is still empty is refused, and changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_column_is_required_only_once_every_row_has_a_value_in_it()
+    {
+        var store = CreateStore();
+        await store.CreateTableAsync(ProjectedSchema(), TestContext.Current.CancellationToken);
+        var document = DocumentId.New();
+        await store.BulkInsertAsync(TableName, [ProjectedRow(document, "k1", 1)], TestContext.Current.CancellationToken);
+        await store.ShapeTableAsync(ShapedSchema(new ColumnDef("must", ColumnType.Text)), TestContext.Current.CancellationToken);
+
+        var early = () => store.ShapeTableAsync(ShapedSchema(new ColumnDef("must", ColumnType.Text, Nullable: false)), TestContext.Current.CancellationToken);
+        await early.Should().ThrowAsync<Exception>();
+        Values(await store.QueryAsync(TableName, QuerySpec.All, TestContext.Current.CancellationToken)).Should().Equal(1L);
+
+        var filled = new Dictionary<string, object?>(ProjectedRow(document, "k1", 2), StringComparer.Ordinal) { ["must"] = "now" };
+        await store.ReplaceRowsAsync(TableName, [RecordKey.Create("k1")], [], [filled], TestContext.Current.CancellationToken);
+        await store.ShapeTableAsync(ShapedSchema(new ColumnDef("must", ColumnType.Text, Nullable: false)), TestContext.Current.CancellationToken);
+
+        var rows = await store.QueryAsync(TableName, QuerySpec.All, TestContext.Current.CancellationToken);
+        Values(rows).Should().Equal(2L);
+        rows[0]["must"].Should().Be("now");
+        await store.DropTableAsync(TableName, TestContext.Current.CancellationToken);
+    }
 }

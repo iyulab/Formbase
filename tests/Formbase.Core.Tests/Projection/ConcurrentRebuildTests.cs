@@ -53,7 +53,9 @@ public sealed class ConcurrentRebuildTests : IDisposable
         {
             if (_reached.TryGetValue((run, step), out var reached))
             {
-                reached.SetResult();
+                // A step a run passes more than once (a rebuild reshapes the table before and after its rows)
+                // is held at its first pass; the later ones find it released.
+                reached.TrySetResult();
                 await _released[(run, step)].Task.WaitAsync(TimeSpan.FromSeconds(30));
             }
         }
@@ -268,9 +270,9 @@ public sealed class ConcurrentRebuildTests : IDisposable
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => inner.DropTableAsync(tableName, cancellationToken);
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.CreateTableAsync(schema, cancellationToken);
 
-        public async Task ResetTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
+        public async Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
         {
-            await inner.ResetTableAsync(schema, cancellationToken);
+            await inner.ShapeTableAsync(schema, cancellationToken);
             await steps.PassAsync(run, "reset");
         }
 
@@ -281,8 +283,12 @@ public sealed class ConcurrentRebuildTests : IDisposable
             return inserted;
         }
 
-        public Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
-            => inner.ReplaceRowsAsync(tableName, removeKeys, removeDocuments, rows, cancellationToken);
+        public async Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
+        {
+            var inserted = await inner.ReplaceRowsAsync(tableName, removeKeys, removeDocuments, rows, cancellationToken);
+            await steps.PassAsync(run, "insert");
+            return inserted;
+        }
 
         public Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryAsync(string tableName, QuerySpec spec, CancellationToken cancellationToken = default) => inner.QueryAsync(tableName, spec, cancellationToken);
         public Task<IReadOnlyList<AggregateGroup>> AggregateAsync(string tableName, AggregateSpec spec, CancellationToken cancellationToken = default) => inner.AggregateAsync(tableName, spec, cancellationToken);

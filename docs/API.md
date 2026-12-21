@@ -620,7 +620,7 @@ will now read back, together with what the write did to the projection:
 
 **Nothing is rebuilt.** A declaration whose shape changed leaves an existing projection `stale`
 without any document arriving — that is the shape axis of staleness, and the watermarks alone cannot
-show it. Run a projection when you want the table to match; a rebuild drops and refills the whole
+show it. Run a projection when you want the table to match; a rebuild rewrites every record of the
 table, which is not a cost to spend on your behalf without being asked.
 
 **Nothing required is filled in for you.** (Before 0.38.0 a missing member was filled with its type's default.) A request carries `tableName`, `declarationVersion` and `fields`; each
@@ -691,7 +691,7 @@ next run rather than landing under a watermark that does not cover them.
 
 | `mode` | When | What the counts cover |
 |---|---|---|
-| `rebuild` | The first run; the declaration or its table changed; a failed run left the table in doubt (`unverified`); or the recorded state predates this behavior. The table is emptied, brought to the declaration and refilled from every document — on MorphDB the same table, so what is bound to it there (row-level security policies, webhooks, subscriptions) stays | Every document in the stream |
+| `rebuild` | The first run; the declaration or its table changed; a failed run left the table in doubt (`unverified`); or the recorded state predates this behavior. The table is brought to the declaration and every record rewritten from its latest document, without emptying the table first: a reader finds each record as the last projection left it or as this one writes it (*Since 0.42.0* — until then the table was emptied first). A column the declaration added is empty in the records not yet rewritten. On MorphDB it is the same table, so what is bound to it there (row-level security policies, webhooks, subscriptions) stays | Every document in the stream |
 | `incremental` | Nothing but documents changed since the last run. Only documents appended since its watermark are read: records they correct or retire lose their old row, and their own rows and skips are added | Only the documents this run read |
 
 The table and [`GET …/projection/skips`](#what-a-projection-skipped) are what a rebuild would have produced either

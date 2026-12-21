@@ -42,7 +42,7 @@ public interface IProjectionState
     /// <summary>
     /// <see cref="SetProjectedAsync"/> that holds only when the recorded stamp is still
     /// <paramref name="expected"/> — the stamp the caller read before it began, or null when there was
-    /// none — and records nothing otherwise. What a full rebuild uses: it resets the table, refills it
+    /// none — and records nothing otherwise. What a full rebuild uses: it rewrites the table
     /// and only then records, and another host that rebuilt the same form type in between has already
     /// recorded its own stamp, so a blind write would label rows two runs inserted as one run's. Returns
     /// false and changes nothing when the recorded stamp is not <paramref name="expected"/>.

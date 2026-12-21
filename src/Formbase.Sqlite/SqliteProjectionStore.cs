@@ -18,7 +18,7 @@ namespace Formbase.Sqlite;
 /// </summary>
 /// <remarks>
 /// Declared relations are not materialized: the projection store's contract is the table and its rows,
-/// and a foreign key here would only add an ordering constraint the drop-and-rebuild protocol does not
+/// and a foreign key here would only add an ordering constraint a rebuild does not
 /// give. A projection is a cache rebuilt from raw, so losing the file loses nothing raw cannot rebuild.
 /// </remarks>
 public sealed class SqliteProjectionStore : IProjectionStore
@@ -71,12 +71,17 @@ public sealed class SqliteProjectionStore : IProjectionStore
         EnsureProjectionTable(tableName);
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await DropTableInAsync(connection, transaction, tableName, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task DropTableInAsync(SqliteConnection connection, SqliteTransaction transaction, string tableName, CancellationToken cancellationToken)
+    {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = $"DROP TABLE IF EXISTS {SqliteValues.Quote(tableName)}; DELETE FROM fb_projection_columns WHERE table_name = $name; DELETE FROM fb_projection_references WHERE table_name = $name;";
         command.Parameters.AddWithValue("$name", tableName);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
@@ -86,7 +91,71 @@ public sealed class SqliteProjectionStore : IProjectionStore
 
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await CreateTableInAsync(connection, transaction, schema, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
+    /// <summary>
+    /// Gives the table <paramref name="schema"/>'s shape and keeps its rows, in one transaction: the rows are
+    /// set aside, the table is built again, and each column that keeps its name and type gets its values back.
+    /// Another connection sees the table before or after, never empty. A column added or retyped is empty
+    /// until rows are written; a column that may not be empty refuses a row that has no value in it.
+    /// </summary>
+    public async Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        EnsureProjectionTable(schema.TableName);
+
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        List<ColumnDef>? existing = null;
+        try
+        {
+            existing = await RequireColumnsAsync(connection, schema.TableName, transaction, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            // No such table: shaping one is creating it.
+        }
+
+        if (existing is null)
+        {
+            await DropTableInAsync(connection, transaction, schema.TableName, cancellationToken).ConfigureAwait(false);
+            await CreateTableInAsync(connection, transaction, schema, cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var types = existing.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
+        var kept = schema.Columns.Where(c => types.TryGetValue(c.Name, out var type) && type == c.Type).Select(c => SqliteValues.Quote(c.Name)).ToList();
+        var table = SqliteValues.Quote(schema.TableName);
+        var aside = SqliteValues.Quote($"fb_shape_{schema.TableName}");
+        if (kept.Count > 0)
+        {
+            await ExecuteAsync(connection, transaction, $"DROP TABLE IF EXISTS {aside}; CREATE TEMP TABLE {aside} AS SELECT {string.Join(", ", kept)} FROM {table}", cancellationToken).ConfigureAwait(false);
+        }
+
+        await DropTableInAsync(connection, transaction, schema.TableName, cancellationToken).ConfigureAwait(false);
+        await CreateTableInAsync(connection, transaction, schema, cancellationToken).ConfigureAwait(false);
+        if (kept.Count > 0)
+        {
+            var columns = string.Join(", ", kept);
+            await ExecuteAsync(connection, transaction, $"INSERT INTO {table} ({columns}) SELECT {columns} FROM {aside}; DROP TABLE {aside}", cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ExecuteAsync(SqliteConnection connection, SqliteTransaction transaction, string sql, CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task CreateTableInAsync(SqliteConnection connection, SqliteTransaction transaction, TableSchema schema, CancellationToken cancellationToken)
+    {
         await using (var create = connection.CreateCommand())
         {
             create.Transaction = transaction;
@@ -151,8 +220,6 @@ public sealed class SqliteProjectionStore : IProjectionStore
                 $"({string.Join(", ", declared[ordinal].Columns.Select(SqliteValues.Quote))})";
             await index.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
@@ -170,7 +237,7 @@ public sealed class SqliteProjectionStore : IProjectionStore
         ArgumentNullException.ThrowIfNull(rows);
 
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-        var columns = await RequireColumnsAsync(connection, tableName, cancellationToken).ConfigureAwait(false);
+        var columns = await RequireColumnsAsync(connection, tableName, null, cancellationToken).ConfigureAwait(false);
 
         // One transaction for the removal and the insert: a reader never sees a corrected record gone
         // and its replacement not yet there.
@@ -230,7 +297,7 @@ public sealed class SqliteProjectionStore : IProjectionStore
         ArgumentNullException.ThrowIfNull(spec);
 
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-        var columns = await RequireColumnsAsync(connection, tableName, cancellationToken).ConfigureAwait(false);
+        var columns = await RequireColumnsAsync(connection, tableName, null, cancellationToken).ConfigureAwait(false);
         var types = columns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
         if (spec.ReferenceSources)
         {
@@ -283,7 +350,7 @@ public sealed class SqliteProjectionStore : IProjectionStore
         ArgumentNullException.ThrowIfNull(spec);
 
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-        var columns = await RequireColumnsAsync(connection, tableName, cancellationToken).ConfigureAwait(false);
+        var columns = await RequireColumnsAsync(connection, tableName, null, cancellationToken).ConfigureAwait(false);
         var types = columns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
         var groupBy = spec.GroupBy ?? [];
 
@@ -524,7 +591,7 @@ public sealed class SqliteProjectionStore : IProjectionStore
         {
             var child = children![i];
             var join = child.Join ?? throw new ArgumentException($"The child filter on '{child.Relation}' arrived without its join; the record query sets it.", nameof(children));
-            var childColumns = await RequireColumnsAsync(connection, join.ChildTable, cancellationToken).ConfigureAwait(false);
+            var childColumns = await RequireColumnsAsync(connection, join.ChildTable, null, cancellationToken).ConfigureAwait(false);
             var childTypes = childColumns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
             var alias = $"fb_child{i.ToString(CultureInfo.InvariantCulture)}";
             var inner = Conditions(command, child.Condition is { } condition ? [condition] : [], childTypes, qualifier: alias + ".", prefix: $"$c{i.ToString(CultureInfo.InvariantCulture)}_");
@@ -622,9 +689,10 @@ public sealed class SqliteProjectionStore : IProjectionStore
     }
 
     /// <summary>The table's declared columns in declaration order; a table never created is an error.</summary>
-    private static async Task<List<ColumnDef>> RequireColumnsAsync(SqliteConnection connection, string tableName, CancellationToken cancellationToken)
+    private static async Task<List<ColumnDef>> RequireColumnsAsync(SqliteConnection connection, string tableName, SqliteTransaction? transaction, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT column_name, column_type FROM fb_projection_columns WHERE table_name = $name ORDER BY ordinal";
         command.Parameters.AddWithValue("$name", tableName);
 

@@ -507,6 +507,9 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
             inner.CreateTableAsync(schema, cancellationToken);
 
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
+            inner.ShapeTableAsync(schema, cancellationToken);
+
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
             inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
@@ -618,6 +621,9 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
             throw failure;
 
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
+            throw failure;
+
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
             inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
@@ -641,6 +647,10 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
 
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
             inner.CreateTableAsync(schema, cancellationToken);
+
+        // A rebuild reaches the table by shaping it, and that is where a table another writer holds is refused.
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) =>
+            throw new ProjectionTableOwnedElsewhereException(schema.TableName, "writer A (owner 'a')", "writer B (owner 'b')");
 
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
             inner.BulkInsertAsync(tableName, rows, cancellationToken);

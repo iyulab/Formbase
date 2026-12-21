@@ -159,7 +159,7 @@ public class DeclarationVocabularyTests
 
         await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
 
-        var created = h.Store.CreatedSchemas.Single(s => s.TableName == "qc");
+        var created = h.Store.CreatedSchemas.Last(s => s.TableName == "qc");
         created.Relations.Should().ContainSingle().Which.Should().BeEquivalentTo(
             new RelationDef("defects", RelationKind.Child, "qc_defects", "qc_id", Defects),
             "the declared relation must arrive at the adapter seam with the target's declared table name and form type");
@@ -188,7 +188,7 @@ public class DeclarationVocabularyTests
         // Stage-1 semantics: the value still comes from raw (fixed-then is what raw already is);
         // what must not drop is the declared meaning.
         result.Inserted.Should().Be(1);
-        var created = h.Store.CreatedSchemas.Single(s => s.TableName == "qc");
+        var created = h.Store.CreatedSchemas.Last(s => s.TableName == "qc");
         var column = created.Columns.Single(c => c.Name == "unit_price");
         column.Binding.Should().Be(FieldBinding.Snapshot);
         column.BindingTarget.Should().Be("master_items.price");
@@ -256,7 +256,7 @@ public class DeclarationVocabularyTests
 
         var result = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
 
-        var created = h.Store.CreatedSchemas.Single(s => s.TableName == "qc");
+        var created = h.Store.CreatedSchemas.Last(s => s.TableName == "qc");
         created.Columns.Single(c => c.Name == "unit_price").Nullable.Should().BeTrue(
             "projection leaves a reference empty — the store computes it when read — so declaring the column "
             + "NOT NULL would make the store reject every row the engine itself emptied");
@@ -290,7 +290,7 @@ public class DeclarationVocabularyTests
 
         await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
 
-        h.Store.CreatedSchemas.Single(s => s.TableName == "qc")
+        h.Store.CreatedSchemas.Last(s => s.TableName == "qc")
             .Relations.Should().ContainSingle().Which.TargetTable.Should().Be("defects",
                 "an undeclared target keeps the declaration deliverable — its form-type name is the table-name convention");
     }
@@ -310,6 +310,12 @@ public class DeclarationVocabularyTests
         {
             CreatedSchemas.Add(schema);
             return _inner.CreateTableAsync(schema, cancellationToken);
+        }
+
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
+        {
+            CreatedSchemas.Add(schema);
+            return _inner.ShapeTableAsync(schema, cancellationToken);
         }
 
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)

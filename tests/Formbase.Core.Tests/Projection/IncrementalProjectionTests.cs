@@ -460,6 +460,7 @@ public sealed class IncrementalProjectionTests : IDisposable
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => inner.TableExistsAsync(tableName, cancellationToken);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => inner.DropTableAsync(tableName, cancellationToken);
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.CreateTableAsync(schema, cancellationToken);
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.ShapeTableAsync(schema, cancellationToken);
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
             Abandon ? throw new OperationCanceledException("the caller went away mid-run") : inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
@@ -494,6 +495,7 @@ public sealed class IncrementalProjectionTests : IDisposable
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => inner.TableExistsAsync(tableName, cancellationToken);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => inner.DropTableAsync(tableName, cancellationToken);
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.CreateTableAsync(schema, cancellationToken);
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.ShapeTableAsync(schema, cancellationToken);
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
         public async Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)

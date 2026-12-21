@@ -218,6 +218,7 @@ public sealed class ExactNumberReadingTests
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => Inner.DropTableAsync(tableName, cancellationToken);
 
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Inner.CreateTableAsync(schema, cancellationToken);
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Inner.ShapeTableAsync(schema, cancellationToken);
 
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) =>
             Inner.BulkInsertAsync(tableName, rows, cancellationToken);

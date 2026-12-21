@@ -128,6 +128,7 @@ public class ProjectionUnverifiedTests
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(false);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
             => throw new InvalidOperationException("bulk insert failed");
         public Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)

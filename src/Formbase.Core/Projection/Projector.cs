@@ -8,7 +8,8 @@ namespace Formbase.Core.Projection;
 
 /// <summary>
 /// Projects a form type's raw documents into a queryable table. Because the raw store is the source of
-/// truth, a shape change needs no ALTER diffing — the table is dropped and rebuilt from raw. When the
+/// truth, a shape change needs no diffing of rows — the table is reshaped and every record rewritten from
+/// raw, record by record, so it is never seen empty. When the
 /// shape has not changed since the last projection and its table and recorded skips can be trusted,
 /// the run instead brings the table forward from the last projection's watermark (see
 /// <see cref="ProjectionMode"/>), with the same result a rebuild would have. Either way the run is
@@ -125,17 +126,64 @@ public sealed class Projector : IProjector
         && stamp.Watermark <= rawHead
         && await _projectionStore.TableExistsAsync(schema.TableName, cancellationToken).ConfigureAwait(false);
 
+    /// <summary>
+    /// Rewrites the table record by record, without emptying it first: a reader of the table — through
+    /// Formbase or straight from the store — sees each record as the last projection left it or as this one
+    /// writes it, never missing. The table is reshaped keeping its rows, with every column allowed to be empty
+    /// while the rows are rewritten (a column the declaration added has no value in the rows not yet
+    /// rewritten); the stream is then read a window at a time (<see cref="ProjectionWindow"/>) and each
+    /// window's standing documents replace their records' rows; last, the columns are required as declared.
+    /// What the run holds is one window and, per record key, the watermark of its latest document — the
+    /// one the first read of the stream finds, so a window never writes a record a later window overwrites.
+    /// </summary>
+    /// <remarks>
+    /// The raw store only appends, so every row the table holds came from a document still in the stream,
+    /// and its record is named again here: by its key when it has one (a key whose latest document retires it
+    /// is removed and not written), by its document when it has none. Nothing is left over to sweep.
+    /// </remarks>
     private async Task<ProjectionResult> RebuildAsync(FormTypeRef type, FormTypeRef stream, TableSchema schema, ProjectionStamp? startedFrom, Watermark rawHead, CancellationToken cancellationToken)
     {
         try
         {
             // Said before the table is touched, so a process that dies from here on leaves word of it.
             await _projectionState.BeginChangeAsync(type, cancellationToken).ConfigureAwait(false);
-            await _projectionStore.ResetTableAsync(PhysicalSchema(schema), cancellationToken).ConfigureAwait(false);
+            var physical = PhysicalSchema(schema);
+            await _projectionStore.ShapeTableAsync(Relaxed(physical), cancellationToken).ConfigureAwait(false);
 
-            var documents = await ReadAsync(stream, Watermark.Zero, rawHead, cancellationToken).ConfigureAwait(false);
-            var mapped = Map(documents, schema, await DeclaredColumnsAsync(type, schema, documents, cancellationToken).ConfigureAwait(false));
-            var inserted = await _projectionStore.BulkInsertAsync(schema.TableName, mapped.Rows, cancellationToken).ConfigureAwait(false);
+            var latest = await LatestByKeyAsync(stream, rawHead, cancellationToken).ConfigureAwait(false);
+            var mapped = new Mapped([], [], [], new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
+            var inserted = 0;
+            var from = Watermark.Zero;
+            DeclaredColumns? history = null;
+            while (true)
+            {
+                var (documents, more) = await ReadWindowAsync(stream, from, rawHead, cancellationToken).ConfigureAwait(false);
+                var standing = documents.Where(d => d.Key is not { } key || latest[key] == d.Watermark).ToList();
+                var declared = history ?? await DeclaredColumnsAsync(type, schema, standing, cancellationToken).ConfigureAwait(false);
+                if (declared.ReadFromHistory)
+                {
+                    history = declared;
+                }
+
+                var window = Map(standing, schema, declared);
+                if (standing.Count > 0)
+                {
+                    var keys = standing.Where(d => d.Key is not null).Select(d => d.Key!.Value).ToList();
+                    var ids = standing.Where(d => d.Key is null).Select(d => d.Id).ToList();
+                    inserted += await _projectionStore.ReplaceRowsAsync(schema.TableName, keys, ids, window.Rows, cancellationToken).ConfigureAwait(false);
+                }
+
+                window.Rows.Clear();
+                mapped.Add(window);
+                if (!more)
+                {
+                    break;
+                }
+
+                from = documents[^1].Watermark;
+            }
+
+            await _projectionStore.ShapeTableAsync(physical, cancellationToken).ConfigureAwait(false);
 
             // Recorded only if no other host recorded this form type since this run began: the run gate
             // is per process, so a second host over the same stores may have reset and refilled the same
@@ -153,9 +201,10 @@ public sealed class Projector : IProjector
         }
         catch (Exception ex)
         {
-            // The rebuild did not finish; the table may be emptied or half-built. Make the recorded
+            // The rebuild did not finish; the table holds some records as this run wrote them and the rest
+            // as the last projection left them, perhaps with a column still empty. Make the recorded
             // state honestly report "not projected" so a Record query returns NotProjected, not stale data.
-            // A run its caller abandoned is no different: the reset is the first thing a rebuild does, so
+            // A run its caller abandoned is no different: reshaping is the first thing a rebuild does, so
             // a cancellation reaches here with the table already in doubt, and the stamp it leaves behind
             // would pass that table as the last projection.
             try
@@ -289,6 +338,31 @@ public sealed class Projector : IProjector
         ],
     };
 
+    /// <summary>The physical schema with every column allowed to be empty, while a rebuild rewrites the rows.</summary>
+    private static TableSchema Relaxed(TableSchema physical) => physical with
+    {
+        Columns = [.. physical.Columns.Select(c => c.Nullable ? c : c with { Nullable = true })],
+    };
+
+    /// <summary>
+    /// Per record key, the watermark of its latest document up to this run's snapshot of the head — the
+    /// document that stands for the record, or retires it. Read by streaming, holding no document.
+    /// </summary>
+    private async Task<Dictionary<RecordKey, Watermark>> LatestByKeyAsync(FormTypeRef type, Watermark rawHead, CancellationToken cancellationToken)
+    {
+        var latest = new Dictionary<RecordKey, Watermark>();
+        await foreach (var document in _rawStore.StreamAsync(type, Watermark.Zero, cancellationToken).ConfigureAwait(false))
+        {
+            if (document.Watermark <= rawHead && document.Key is { } key
+                && (!latest.TryGetValue(key, out var seen) || document.Watermark > seen))
+            {
+                latest[key] = document.Watermark;
+            }
+        }
+
+        return latest;
+    }
+
     /// <summary>
     /// The stamp fingerprints the projected shape of the *proposed* schema (<see cref="ProjectedShape"/>):
     /// status evaluation compares it against the proposer's current output, which never carries the
@@ -297,24 +371,6 @@ public sealed class Projector : IProjector
     /// </summary>
     private static ProjectionStamp StampFor(TableSchema schema, Watermark rawHead) =>
         new(rawHead, schema.TableName, ProjectedShape.Fingerprint(schema), Verified: true, SkipsCurrent: true);
-
-    /// <summary>The documents after <paramref name="after"/> up to this run's snapshot of the head.</summary>
-    private async Task<List<StoredDocument>> ReadAsync(FormTypeRef type, Watermark after, Watermark rawHead, CancellationToken cancellationToken)
-    {
-        var documents = new List<StoredDocument>();
-        await foreach (var document in _rawStore.StreamAsync(type, after, cancellationToken).ConfigureAwait(false))
-        {
-            if (document.Watermark > rawHead)
-            {
-                // Appended after this run's snapshot; belongs to the next projection.
-                continue;
-            }
-
-            documents.Add(document);
-        }
-
-        return documents;
-    }
 
     /// <summary>
     /// The next window of documents after <paramref name="after"/>, and whether the window closed on its

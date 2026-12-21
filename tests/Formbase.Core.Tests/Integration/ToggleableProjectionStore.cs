@@ -44,6 +44,12 @@ internal sealed class ToggleableProjectionStore : IProjectionStore
         return _inner.CreateTableAsync(schema, cancellationToken);
     }
 
+    public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
+    {
+        GuardAvailable();
+        return _inner.ShapeTableAsync(schema, cancellationToken);
+    }
+
     public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
     {
         GuardAvailable();

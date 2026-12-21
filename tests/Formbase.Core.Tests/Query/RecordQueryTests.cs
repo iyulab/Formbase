@@ -552,6 +552,7 @@ public class RecordQueryTests
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default)
             => Task.FromResult(rows.Count);
@@ -571,6 +572,7 @@ public class RecordQueryTests
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => inner.TableExistsAsync(tableName, cancellationToken);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => inner.DropTableAsync(tableName, cancellationToken);
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.CreateTableAsync(schema, cancellationToken);
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => inner.ShapeTableAsync(schema, cancellationToken);
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => inner.BulkInsertAsync(tableName, rows, cancellationToken);
 
         public Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => inner.ReplaceRowsAsync(tableName, removeKeys, removeDocuments, rows, cancellationToken);
@@ -597,6 +599,7 @@ public class RecordQueryTests
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => Task.FromResult(rows.Count);
 
         public Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => Task.FromResult(rows.Count);
@@ -621,6 +624,7 @@ public class RecordQueryTests
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public Task DropTableAsync(string tableName, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task CreateTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<int> BulkInsertAsync(string tableName, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => Task.FromResult(rows.Count);
         public Task<int> ReplaceRowsAsync(string tableName, IReadOnlyCollection<RecordKey> removeKeys, IReadOnlyCollection<DocumentId> removeDocuments, IReadOnlyList<IReadOnlyDictionary<string, object?>> rows, CancellationToken cancellationToken = default) => Task.FromResult(rows.Count);
         public Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryAsync(string tableName, QuerySpec spec, CancellationToken cancellationToken = default)

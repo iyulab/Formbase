@@ -52,8 +52,9 @@ A document's life:
 ## Install
 
 Current release: **0.41.0**. Formbase projects into MorphDB over its client, so the two move
-together — **`Formbase.* 0.41.0` pairs with MorphDB `0.44.x`**. Pin the MorphDB server image to
-that line (`ghcr.io/iyulab/morphdb:0.44.3`); the compatible pair is stated with every release in
+together — **`Formbase.* 0.41.0` pairs with MorphDB `0.45.x`** (it also runs on `0.44.x`, which it
+was released against; the next release needs `0.45.x`). Pin the MorphDB server image to
+that line (`ghcr.io/iyulab/morphdb:0.45.1`); the compatible pair is stated with every release in
 [CHANGELOG.md](CHANGELOG.md).
 
 Start with the core and the DI helpers, then add only the adapters you actually run:
@@ -332,7 +333,7 @@ Ten ports define the engine; everything else composes them.
 | `IFieldHintSource` | Supply the declared structure for a form type — the input to schema proposal. |
 | `IFieldHintHistory` | Keep every declaration a form type has had, named by a sequence the store counts — so a declaration can be read back as it was. The built-in sources implement it beside `IFieldHintSource`. |
 | `ISchemaProposer` | Propose a table schema for a form type — the seam where schema intelligence plugs in. |
-| `IProjector` | Rebuild the projected table from raw — emptied and brought to the declaration, then refilled (on MorphDB the same table, so what is bound to it stays). |
+| `IProjector` | Rebuild the projected table from raw — brought to the declaration and rewritten record by record, never emptied, so a reader of the table finds every record throughout (on MorphDB the same table, so what is bound to it stays). |
 | `IProjectionState` | Record what the last completed projection did — the watermark it reached, and the `ProjectionSkip`s and `ProjectionFieldSkip`s it produced. |
 | `IProjectionTrigger` | Decide whether a form type's projection should run *now* — the seam where projection-automation policy plugs in. Pure decision; the host owns the cadence. |
 | `IRecordQuery` | Query projected records; distinguish not-projected / stale / unavailable. |
@@ -526,7 +527,7 @@ Implemented:
 Known gaps (audited 2026-07-20 against Formology):
 
 - **A reference without a lookup is declared, not executed** — a `FieldBinding.Reference` (true-now) column whose target says how to find the record (`EntityRef` with a lookup and a via field) is computed when it is read, in every store; one declared without a lookup cannot be, so it projects **empty** and the column is named in `ProjectionResult.UnresolvedReferences`; it is never filled with the document's own copy, which would be a wrong value wearing a plausible face.
-- **`RelationHint.Kind.Reference` is not materialized as a virtual FK** — the MorphDB adapter now materializes `RelationHint.Kind.Child` relations (a redeclared parent creates one against MorphDB once the child table it names exists, non-enforcing so drop-and-rebuild orders freely), but `Reference`'s declaration axis names only the FK column on the declaring side, not which column it matches on the target — `Child`'s answer (the same field name on both sides) does not carry over. The FK column data projects normally either way; only the optional relation link is what stays undeclared to MorphDB for `Reference`.
+- **`RelationHint.Kind.Reference` is not materialized as a virtual FK** — the MorphDB adapter now materializes `RelationHint.Kind.Child` relations (a redeclared parent creates one against MorphDB once the child table it names exists, non-enforcing so a rebuild orders freely), but `Reference`'s declaration axis names only the FK column on the declaring side, not which column it matches on the target — `Child`'s answer (the same field name on both sides) does not carry over. The FK column data projects normally either way; only the optional relation link is what stays undeclared to MorphDB for `Reference`.
 
 Planned (later stages, each its own effort):
 

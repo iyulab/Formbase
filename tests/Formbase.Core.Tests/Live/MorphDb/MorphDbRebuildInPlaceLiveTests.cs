@@ -6,8 +6,8 @@ using MorphDB.Client.Models;
 namespace Formbase.Core.Tests.Live.MorphDb;
 
 /// <summary>
-/// A rebuild refreshes a MorphDB table in place: the rows go and the columns follow the declaration, but
-/// the table stays the same table — so a row-level security policy bound to it survives. Dropping and
+/// A rebuild refreshes a MorphDB table in place: the columns follow the declaration and the rows stay until
+/// the rebuild writes them again, and the table stays the same table — so a row-level security policy bound to it survives. Dropping and
 /// recreating it removed the policy without a word and left every row readable. Requires Docker
 /// (category: Live).
 /// </summary>
@@ -22,7 +22,7 @@ public sealed class MorphDbRebuildInPlaceLiveTests(MorphDbFixture fixture)
     {
         var client = fixture.CreateClient();
         var store = new MorphDbProjectionStore(client);
-        await store.ResetTableAsync(Schema(table,
+        await store.ShapeTableAsync(Schema(table,
             new ColumnDef("inspector", ColumnType.Text, Nullable: true),
             new ColumnDef("result", ColumnType.Text, Nullable: true)), Ct);
         await client.Data.InsertAsync(table, new Dictionary<string, object?>
@@ -51,7 +51,7 @@ public sealed class MorphDbRebuildInPlaceLiveTests(MorphDbFixture fixture)
         var client = fixture.CreateClient();
 
         // The declaration changes: a column is added, one changes type, one is kept as it was.
-        await new MorphDbProjectionStore(client).ResetTableAsync(Schema(table,
+        await new MorphDbProjectionStore(client).ShapeTableAsync(Schema(table,
             new ColumnDef("inspector", ColumnType.Text, Nullable: true),
             new ColumnDef("result", ColumnType.Integer, Nullable: true),
             new ColumnDef("note", ColumnType.Text, Nullable: true)), Ct);
@@ -65,7 +65,10 @@ public sealed class MorphDbRebuildInPlaceLiveTests(MorphDbFixture fixture)
         after.Indexes.Where(i => i.Name.StartsWith("fb_dx_", StringComparison.Ordinal)).Select(i => string.Join(',', i.Columns))
             .Should().Equal("inspector");
         (await client.Security.GetPoliciesAsync(table, Ct)).Select(p => p.Name).Should().Equal("own_rows");
-        (await client.Data.QueryAsync(table, new QueryRequest(), Ct)).Data.Should().BeEmpty("a rebuild refills an empty table");
+        var row = (await client.Data.QueryAsync(table, new QueryRequest(), Ct)).Data.Should().ContainSingle(
+            "the rows stay until the rebuild writes them again, so a reader never finds the table empty").Subject;
+        row.Data["inspector"]!.ToString().Should().Be("alice", "a column whose shape is unchanged keeps its values");
+        (row.Data.TryGetValue("result", out var result) ? result : null).Should().BeNull("a retyped column is empty until its row is written again");
     }
 
     [Fact]
@@ -75,7 +78,7 @@ public sealed class MorphDbRebuildInPlaceLiveTests(MorphDbFixture fixture)
         await ProjectedWithPolicyAsync(table);
         var client = fixture.CreateClient();
 
-        var act = () => new MorphDbProjectionStore(client).ResetTableAsync(Schema(table,
+        var act = () => new MorphDbProjectionStore(client).ShapeTableAsync(Schema(table,
             new ColumnDef("inspector", ColumnType.Integer, Nullable: true),
             new ColumnDef("result", ColumnType.Text, Nullable: true)), Ct);
 

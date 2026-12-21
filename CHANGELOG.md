@@ -2,10 +2,30 @@
 
 ## Unreleased
 
+### Fixed
+
+- A reader of a projected table — one that reads the MorphDB table directly rather than through Formbase's query
+  API — saw it short while a projection run changed it. A rebuild deleted every row before writing the table again,
+  so for as long as the rebuild ran (about a second for 20,000 records, longer for larger form types) the table was
+  empty or partly filled; a run bringing the table forward deleted the corrected records' rows and inserted their
+  new rows in separate requests. (Seen from a reader that counted 11,004 of 20,014 rows during a rebuild.) A rebuild
+  now keeps the table's rows and rewrites them record by record, and each record's removal and new rows travel in
+  one replace request that MorphDB applies in one transaction: a reader sees every record, as the last projection
+  left it or as this run writes it. While a rebuild runs, a column the declaration added or retyped is empty in the
+  records not yet rewritten, and a required column is required once every record is written.
+- A rebuild held every document of its stream in memory at once; it now reads the stream a window at a time, as a
+  run bringing the table forward does, and holds per record key only the watermark of its latest document.
+
 ### Changed
 
-- `MorphDB.Client` 0.44.3 (was 0.44.2; same client code), and `docker-compose.yml` runs MorphDB 0.44.3, which
-  answers `503` instead of `500` to a request it could not carry to its database.
+- **Breaking for a custom `IProjectionStore`:** `ResetTableAsync` (shape the table and empty it) is replaced by
+  `ShapeTableAsync`, which shapes the table and keeps its rows — a column that keeps its name and type keeps its
+  values, a change of nullability alone included. The three bundled stores implement it; SQLite does it in one
+  transaction, so another connection sees the table before or after.
+- `MorphDB.Client` 0.45.1 (was 0.44.2), and `docker-compose.yml` runs MorphDB 0.45.1. The MorphDB projection
+  store writes through the replace route MorphDB added in 0.45.0, so this release needs a MorphDB on `0.45.x`;
+  `0.45.1` is the first that holds a column to being required once a rebuild has written every record (before it,
+  the column stays optional in the table itself).
 
 ## 0.41.0
 

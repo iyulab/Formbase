@@ -9,8 +9,8 @@ namespace Formbase.Core.InMemory;
 
 /// <summary>
 /// In-process <see cref="IProjectionStore"/> — the reference target for projection, and the store the
-/// projector/record-query are tested against without a real database. Mirrors the drop-and-rebuild
-/// protocol: create fails if the table exists, insert/query fail if it does not.
+/// projector/record-query are tested against without a real database. Create fails if the table
+/// exists; insert, replace and query fail if it does not.
 /// </summary>
 public sealed class InMemoryProjectionStore : IProjectionStore
 {
@@ -44,6 +44,36 @@ public sealed class InMemoryProjectionStore : IProjectionStore
             }
 
             _tables[schema.TableName] = new Table(schema);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task ShapeTableAsync(TableSchema schema, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        lock (_gate)
+        {
+            if (!_tables.TryGetValue(schema.TableName, out var existing))
+            {
+                _tables[schema.TableName] = new Table(schema);
+                return Task.CompletedTask;
+            }
+
+            var was = existing.Schema.Columns.ToDictionary(c => c.Name, c => c.Type, StringComparer.Ordinal);
+            var kept = schema.Columns.Where(c => was.TryGetValue(c.Name, out var type) && type == c.Type).Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
+            var required = schema.Columns.Where(c => !c.Nullable).Select(c => c.Name).ToList();
+            var rows = existing.Rows
+                .Select(row => row.Where(field => kept.Contains(field.Key)).ToDictionary(field => field.Key, field => field.Value, StringComparer.Ordinal))
+                .ToList();
+            if (rows.FirstOrDefault(row => required.Any(column => row.GetValueOrDefault(column) is null)) is { } empty)
+            {
+                var column = required.First(c => empty.GetValueOrDefault(c) is null);
+                throw new InvalidOperationException($"Column '{column}' of '{schema.TableName}' may not be empty, and a row has no value in it.");
+            }
+
+            var shaped = new Table(schema);
+            shaped.Rows.AddRange(rows);
+            _tables[schema.TableName] = shaped;
             return Task.CompletedTask;
         }
     }
