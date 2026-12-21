@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.42.0
+
+A fix release for readers of a projected table, with one breaking change for a custom `IProjectionStore`. A
+projection run no longer leaves the table short while it changes it — a rebuild rewrites it record by record
+instead of emptying it first — and a rebuild no longer holds its whole stream in memory. The `IProjectionStore`
+port's `ResetTableAsync` becomes `ShapeTableAsync`; the three bundled stores implement it, and nothing changes for a
+caller of the HTTP API. `Formbase.* 0.42.0` pairs with MorphDB `0.45.x`, and the bundle runs `0.45.1`.
 
 ### Fixed
 
