@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
 using Formbase.Core.Ports;
 using Formbase.Core.Primitives;
+using Formbase.Core.Query;
 using Formbase.Core.Schema;
 
 namespace Formbase.Core.Projection;
@@ -137,9 +138,11 @@ public sealed class Projector : IProjector
     /// one the first read of the stream finds, so a window never writes a record a later window overwrites.
     /// </summary>
     /// <remarks>
-    /// The raw store only appends, so every row the table holds came from a document still in the stream,
-    /// and its record is named again here: by its key when it has one (a key whose latest document retires it
-    /// is removed and not written), by its document when it has none. Nothing is left over to sweep.
+    /// The raw store only appends, so a row an earlier projection of this stream left is named again here: by
+    /// its key when it has one (a key whose latest document retires it is removed and not written), by its
+    /// document when it has none. A row of another stream is not — the table was another form type's before, or
+    /// the form type's own documents filled it before it became a section — and it is swept
+    /// (<see cref="SweepLeftoversAsync"/>).
     /// </remarks>
     private async Task<ProjectionResult> RebuildAsync(FormTypeRef type, FormTypeRef stream, TableSchema schema, ProjectionStamp? startedFrom, Watermark rawHead, CancellationToken cancellationToken)
     {
@@ -183,6 +186,8 @@ public sealed class Projector : IProjector
                 from = documents[^1].Watermark;
             }
 
+            // Before the columns are required: a row this run did not write may have no value in one of them.
+            await SweepLeftoversAsync(schema.TableName, stream, latest, inserted, rawHead, cancellationToken).ConfigureAwait(false);
             await _projectionStore.ShapeTableAsync(physical, cancellationToken).ConfigureAwait(false);
 
             // Recorded only if no other host recorded this form type since this run began: the run gate
@@ -362,6 +367,72 @@ public sealed class Projector : IProjector
 
         return latest;
     }
+
+    /// <summary>
+    /// Removes the rows a rebuild found in the table that belong to no document of its stream. A rebuild
+    /// writes every record of the stream, so the table then holds exactly the rows it wrote; the count says
+    /// whether it does, and only when it does not is the table read for the rows to remove.
+    /// </summary>
+    private async Task SweepLeftoversAsync(
+        string tableName, FormTypeRef stream, Dictionary<RecordKey, Watermark> latest, long written, Watermark rawHead, CancellationToken cancellationToken)
+    {
+        while ((await _projectionStore.AggregateAsync(tableName, AggregateSpec.CountAll, cancellationToken).ConfigureAwait(false))[0].Count != written)
+        {
+            var keys = new HashSet<RecordKey>();
+            var documents = new HashSet<DocumentId>();
+            for (var offset = 0; ; offset += SweepPageSize)
+            {
+                var page = await _projectionStore.QueryAsync(
+                    tableName, new QuerySpec(Limit: SweepPageSize, Offset: offset, OrderBy: SweepOrder), cancellationToken).ConfigureAwait(false);
+                foreach (var row in page)
+                {
+                    if (row.GetValueOrDefault(ProjectionSystemColumns.RecordKey) is string text)
+                    {
+                        var key = RecordKey.Create(text);
+                        if (!latest.ContainsKey(key))
+                        {
+                            keys.Add(key);
+                        }
+                    }
+                    else
+                    {
+                        var id = row[ProjectionSystemColumns.DocumentId]!;
+                        documents.Add(DocumentId.From(id is Guid guid ? guid : Guid.Parse(id.ToString()!)));
+                    }
+                }
+
+                if (page.Count < SweepPageSize)
+                {
+                    break;
+                }
+            }
+
+            if (documents.Count > 0)
+            {
+                await foreach (var document in _rawStore.StreamAsync(stream, Watermark.Zero, cancellationToken).ConfigureAwait(false))
+                {
+                    if (document.Watermark <= rawHead && document.Key is null)
+                    {
+                        documents.Remove(document.Id);
+                    }
+                }
+            }
+
+            if (keys.Count == 0 && documents.Count == 0)
+            {
+                // Every row is the stream's own, so another host is writing the same table; the
+                // compare-and-set that records this run answers for that.
+                return;
+            }
+
+            await _projectionStore.ReplaceRowsAsync(tableName, keys, documents, [], cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private const int SweepPageSize = 1000;
+
+    private static readonly IReadOnlyList<OrderKey> SweepOrder =
+        [new OrderKey(ProjectionSystemColumns.Watermark), new OrderKey(ProjectionSystemColumns.Record)];
 
     /// <summary>
     /// The stamp fingerprints the projected shape of the *proposed* schema (<see cref="ProjectedShape"/>):

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A form type projected into a table that held another stream's rows kept them: since 0.42.0 a rebuild keeps the
+  table's rows and rewrites the records of its own documents, and nothing removed the rest. A form type declared
+  into a table another form type had moved away from answered record queries with that form type's records beside its
+  own, under `"stale": false`; a form type with documents of its own that became another's repeated section, or one
+  whose new declaration required a field those rows lack, could not be projected at all — every run on MorphDB answered
+  `409` `/problems/projection-refused`. A rebuild now removes the rows that belong to no document of its stream before it
+  requires the columns and records its state. **After upgrading from 0.42.0**, a projection built over such a table
+  keeps the foreign rows until its next rebuild: change its declaration, or delete and declare it again, and project it.
+
 ## 0.42.0
 
 A fix release for readers of a projected table, with one breaking change for a custom `IProjectionStore`. A

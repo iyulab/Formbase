@@ -1,4 +1,7 @@
+using Formbase.Core.InMemory;
+using Formbase.Core.Primitives;
 using Formbase.Core.Projection;
+using Formbase.Core.Query;
 using Formbase.Core.Schema;
 using Formbase.MorphDb;
 using MorphDB.Client.Models;
@@ -85,6 +88,38 @@ public sealed class MorphDbRebuildInPlaceLiveTests(MorphDbFixture fixture)
         await act.Should().ThrowAsync<Exception>();
         (await client.Security.GetPoliciesAsync(table, Ct)).Select(p => p.Name).Should().Equal(
             ["own_rows"], "the policy is still there: the table did not become readable");
+    }
+
+    /// <summary>
+    /// The rows a table holds from another form type are not the new owner's: its rebuild removes them, and
+    /// only then can MorphDB hold a column they have no value in to being required.
+    /// </summary>
+    [Fact]
+    public async Task A_table_another_form_type_left_holds_only_the_records_of_the_one_that_takes_it()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var (former, taker, table) = (FormTypeRef.Create($"former_{suffix}"), FormTypeRef.Create($"taker_{suffix}"), $"handed_{suffix}");
+        var raw = new InMemoryRawStore();
+        var hints = new InMemoryFieldHintSource();
+        var store = new MorphDbProjectionStore(fixture.CreateClient());
+        var projector = new Projector(raw, new HintSchemaProposer(hints), store, new InMemoryProjectionState());
+        hints.Declare(new FormTypeHints(former, table, [new FieldHint("lot", ColumnType.Text)]));
+        for (var i = 0; i < 1_200; i++)
+        {
+            await raw.AppendAsync(former, DocumentId.New(), DocumentBody.Parse($$"""{"lot":"F-{{i}}"}"""), i % 2 == 0 ? null : RecordKey.Create($"k{i}"), Ct);
+        }
+
+        await projector.ProjectAsync(former, Ct);
+        hints.Declare(new FormTypeHints(former, table + "_moved", [new FieldHint("lot", ColumnType.Text)]));
+        await projector.ProjectAsync(former, Ct);
+
+        hints.Declare(new FormTypeHints(taker, table, [new FieldHint("lot", ColumnType.Text), new FieldHint("site", ColumnType.Text, Nullable: false)]));
+        await raw.AppendAsync(taker, DocumentId.New(), DocumentBody.Parse("""{"lot":"T-0","site":"S"}"""), null, Ct);
+        await raw.AppendAsync(taker, DocumentId.New(), DocumentBody.Parse("""{"lot":"T-1","site":"S"}"""), RecordKey.Create("k1"), Ct);
+        await projector.ProjectAsync(taker, Ct);
+
+        (await store.QueryAsync(table, QuerySpec.All, Ct)).Select(row => row["lot"]).Should().BeEquivalentTo(["T-0", "T-1"]);
+        (await fixture.CreateClient().Schema.GetTableAsync(table, Ct))!.Columns.Single(c => c.Name == "site").Nullable.Should().BeFalse();
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

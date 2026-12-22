@@ -519,8 +519,9 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
         public Task<IReadOnlyList<IReadOnlyDictionary<string, object?>>> QueryAsync(string tableName, QuerySpec spec, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("The projection store is not reachable.");
 
+        // A rebuild counts the rows it leaves, and the projection has to be there before the query fails.
         public Task<IReadOnlyList<AggregateGroup>> AggregateAsync(string tableName, AggregateSpec spec, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("The projection store is not reachable.");
+            inner.AggregateAsync(tableName, spec, cancellationToken);
     }
 
     /// <summary>

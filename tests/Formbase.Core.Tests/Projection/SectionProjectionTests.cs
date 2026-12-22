@@ -113,6 +113,27 @@ public sealed class SectionProjectionTests : IDisposable
         rows.Should().OnlyContain(r => (Guid)r[ProjectionSystemColumns.DocumentId]! == id.Value, "a section row traces back to the document it was cut from");
     }
 
+    /// <summary>
+    /// The rows a form type's own documents left are not the section's: they go when it is projected as one.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_form_type_that_becomes_a_section_no_longer_holds_the_rows_of_its_own_documents(bool sqlite)
+    {
+        var engine = sqlite ? Sqlite() : InMemory();
+        engine.Hints.Remove(Order);
+        await AppendAs(engine, Line, """{"order_no":"own","product":"keyed"}""", RecordKey.Create("own-1"));
+        await AppendAs(engine, Line, """{"order_no":"own","product":"unkeyed"}""");
+        (await engine.Projector.ProjectAsync(Line, TestContext.Current.CancellationToken)).Inserted.Should().Be(2);
+
+        engine.Hints.Declare(OrderHints());
+        await Append(engine, """{"order_no":"A-7","lines":[{"product":"bolt"},{"product":"nut"}]}""", RecordKey.Create("o-1"));
+        await engine.Projector.ProjectAsync(Line, TestContext.Current.CancellationToken);
+
+        (await Rows(engine, LineTable)).Select(r => r["product"]).Should().Equal("bolt", "nut");
+    }
+
     [Fact]
     public async Task The_parent_table_does_not_carry_the_section()
     {

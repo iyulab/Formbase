@@ -169,6 +169,46 @@ public sealed class RebuildInPlaceTests : IDisposable
         await AssertEqualsRebuildAsync(stores, hints, "after the required field was added");
     }
 
+    /// <summary>
+    /// A form type moves to another table and leaves its rows in the one it had; another form type then
+    /// declares that table, requiring a field the rows it finds there do not have. Its projection holds its
+    /// own records only.
+    /// </summary>
+    [Theory]
+    [InlineData("in-memory")]
+    [InlineData("sqlite")]
+    public async Task A_table_another_form_type_left_holds_only_the_records_of_the_one_that_takes_it(string backend)
+    {
+        var stores = Make(backend);
+        var ct = TestContext.Current.CancellationToken;
+        var former = FormTypeRef.Create("former");
+        var hints = new InMemoryFieldHintSource();
+        var projector = new Projector(stores.Raw, new HintSchemaProposer(hints), stores.Store, stores.State);
+        hints.Declare(new FormTypeHints(former, Table, [new FieldHint("lot", ColumnType.Text)]));
+        for (var i = 0; i < 2_100; i++)
+        {
+            // More than two pages of leftovers: every third a record of its own, some sharing a key with a record of the new owner.
+            await stores.Raw.AppendAsync(former, DocumentId.New(), DocumentBody.Parse($$"""{"lot":"F-{{i}}"}"""), i % 3 == 0 ? null : RecordKey.Create($"k{i}"), ct);
+        }
+
+        await projector.ProjectAsync(former, ct);
+        hints.Declare(new FormTypeHints(former, "former_moved", [new FieldHint("lot", ColumnType.Text)]));
+        await projector.ProjectAsync(former, ct);
+
+        hints.Declare(Hints(new FieldHint("site", ColumnType.Text, Nullable: false)));
+        for (var i = 0; i < 5; i++)
+        {
+            await stores.Raw.AppendAsync(Qc, DocumentId.New(), DocumentBody.Parse($$"""{"lot":"L-{{i}}","site":"S{{i}}"}"""), i == 0 ? null : RecordKey.Create($"k{i}"), ct);
+        }
+
+        var result = await projector.ProjectAsync(Qc, ct);
+
+        result.Inserted.Should().Be(5);
+        (await stores.Store.QueryAsync(Table, new QuerySpec(Limit: 100_000), ct))
+            .Select(row => row["lot"]).Should().BeEquivalentTo(["L-0", "L-1", "L-2", "L-3", "L-4"]);
+        await AssertEqualsRebuildAsync(stores, hints, "after taking the table over");
+    }
+
     public void Dispose()
     {
         foreach (var file in _files)
