@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.42.1
+
+A fix release for 0.42.0: a form type projected into a table that held another stream's rows answered them as its own, or
+could not be projected. Nothing to change when upgrading from 0.42.0 beyond projecting such a table again.
+`Formbase.* 0.42.1` pairs with MorphDB `0.45.x`, and the bundle runs `0.45.1`.
 
 ### Fixed
 
