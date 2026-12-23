@@ -29,7 +29,8 @@ namespace Formbase.Postgres;
 /// column is added and the body column accepts NULL, which is how a retirement is stored. A JSON
 /// <c>null</c> document is <c>'null'::jsonb</c>, never SQL NULL, so the two cannot be confused. Documents
 /// already stored read back as records of their own, accepted under a declaration that is not known
-/// (<see cref="StoredDocument.DeclarationSeq"/> is null).</para>
+/// (<see cref="StoredDocument.DeclarationSeq"/> is null). An erased document holds SQL NULL too, and its
+/// <c>erased_at</c> says it is not a retirement.</para>
 /// </remarks>
 public sealed class PostgresRawStore : IRawStore, IDisposable
 {
@@ -63,7 +64,9 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
                 watermark bigint NOT NULL UNIQUE,
                 appended_at timestamptz NOT NULL,
                 record_key text NULL,
-                declaration_seq integer NULL
+                declaration_seq integer NULL,
+                erased_at timestamptz NULL,
+                erase_reason text NULL
             );
             DO $upgrade$
             BEGIN
@@ -87,6 +90,12 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
                     WHERE table_schema = '{_bootstrap.Schema}' AND table_name = 'raw_documents' AND column_name = 'declaration_seq')
                 THEN
                     ALTER TABLE "{_bootstrap.Schema}".raw_documents ADD COLUMN declaration_seq integer NULL;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = '{_bootstrap.Schema}' AND table_name = 'raw_documents' AND column_name = 'erased_at')
+                THEN
+                    ALTER TABLE "{_bootstrap.Schema}".raw_documents ADD COLUMN erased_at timestamptz NULL, ADD COLUMN erase_reason text NULL;
                 END IF;
             END
             $upgrade$;
@@ -151,7 +160,7 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
         var stored = new Dictionary<DocumentId, StoredDocument>(distinct.Count);
         await using (var select = new NpgsqlCommand(
             $"""
-            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq
+            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq, erased_at, erase_reason
             FROM "{_bootstrap.Schema}".raw_documents WHERE id = ANY(@ids)
             """, connection, transaction))
         {
@@ -288,6 +297,38 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
         return inserted;
     }
 
+    public async Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+
+        // One statement, so all or none. Its place in the stream does not change, so it needs no part of the lock that orders appends.
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            $"""
+            WITH erased AS (
+                UPDATE "{_bootstrap.Schema}".raw_documents
+                SET body = NULL, erased_at = COALESCE(erased_at, @at), erase_reason = COALESCE(erase_reason, @reason)
+                WHERE form_type = @type AND {(target.Document is null ? "record_key" : "id")} = @target AND (body IS NOT NULL OR erased_at IS NOT NULL)
+                RETURNING id, form_type, body, watermark, appended_at, record_key, declaration_seq, erased_at, erase_reason)
+            SELECT * FROM erased ORDER BY watermark
+            """, connection);
+        command.Parameters.AddWithValue("type", type.Value);
+        command.Parameters.AddWithValue("at", _clock.GetUtcNow());
+        command.Parameters.AddWithValue("reason", reason);
+        command.Parameters.AddWithValue("target", target.Document is { } id ? id.Value : target.Record!.Value.Value);
+
+        var erased = new List<StoredDocument>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            erased.Add(ReadDocument(reader));
+        }
+
+        return erased;
+    }
+
     public async Task<StoredDocument?> GetAsync(DocumentId id, CancellationToken cancellationToken = default)
     {
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
@@ -303,7 +344,7 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             $"""
-            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq
+            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq, erased_at, erase_reason
             FROM "{_bootstrap.Schema}".raw_documents
             WHERE form_type = @type AND watermark > @after
             ORDER BY watermark
@@ -353,7 +394,7 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
     {
         await using var command = new NpgsqlCommand(
             $"""
-            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq
+            SELECT id, form_type, body, watermark, appended_at, record_key, declaration_seq, erased_at, erase_reason
             FROM "{_bootstrap.Schema}".raw_documents WHERE id = @id
             """, connection, transaction);
         command.Parameters.AddWithValue("id", id.Value);
@@ -369,7 +410,8 @@ public sealed class PostgresRawStore : IRawStore, IDisposable
         new Watermark(reader.GetInt64(3)),
         reader.GetFieldValue<DateTimeOffset>(4),
         reader.IsDBNull(5) ? null : RecordKey.Create(reader.GetString(5)),
-        reader.IsDBNull(6) ? null : reader.GetInt32(6));
+        reader.IsDBNull(6) ? null : reader.GetInt32(6),
+        reader.IsDBNull(7) ? null : new DocumentErasure(reader.GetFieldValue<DateTimeOffset>(7), reader.GetString(8)));
 
     private ValueTask EnsureInitializedAsync(CancellationToken cancellationToken)
         => _bootstrap.EnsureAsync(_initDdl, cancellationToken);

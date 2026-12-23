@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Formbase.Core;
 using Formbase.Core.Errors;
 using Formbase.Core.InMemory;
 using Formbase.Core.Ports;
@@ -187,6 +188,19 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
                 using var client = keyed.CreateClient();
 
                 return await client.GetAsync($"/documents/{Guid.NewGuid()}");
+            },
+
+            ["/problems/erasure-not-allowed"] = t => t._client.PostAsync(
+                $"/formtypes/{NewFormType()}/erasures",
+                new StringContent("""{"recordKey":"a","reason":"asked to"}""", Encoding.UTF8, "application/json")),
+
+            ["/problems/document-erased"] = async t =>
+            {
+                var type = NewFormType();
+                var id = Guid.NewGuid();
+                (await t.PostDocumentAsync(type, """{"total":1}""", id.ToString())).Dispose();
+                await t._factory.Services.GetRequiredService<FormbaseEngine>().EraseAsync(FormTypeRef.Create(type), ErasureTarget.Of(DocumentId.From(id)), "asked to");
+                return await t.PostDocumentAsync(type, """{"total":1}""", id.ToString());
             },
 
             ["/problems/no-such-document"] = t => t._client.GetAsync($"/documents/{Guid.NewGuid()}"),
@@ -467,6 +481,9 @@ public sealed partial class ProblemTypeRoundTripTests : IClassFixture<WebApplica
 
     private sealed class UnreachableRawStore : IRawStore
     {
+        public Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default) =>
+            throw Unreachable();
+
         private static InvalidOperationException Unreachable() =>
             new("The raw store is not reachable.");
 

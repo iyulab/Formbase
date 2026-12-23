@@ -98,6 +98,101 @@ public abstract class RawStoreContractTests
     }
 
     [Fact]
+    public async Task An_erased_document_keeps_its_place_and_says_when_and_why()
+    {
+        var store = CreateStore();
+        var ct = TestContext.Current.CancellationToken;
+        var key = RecordKey.Create("a");
+        var kept = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":1}"""), key, ct);
+        var stored = await store.AppendAsync(Qc, RawAppend.Document(DocumentId.New(), Body("""{"secret":"s"}"""), key, declarationSeq: 3), ct);
+
+        var erased = await store.EraseAsync(Qc, ErasureTarget.Of(stored.Id), "sent by mistake", ct);
+        var again = await store.EraseAsync(Qc, ErasureTarget.Of(stored.Id), "another reason", ct);
+
+        var read = (await store.GetAsync(stored.Id, ct))!;
+        read.Body.Should().BeNull();
+        read.IsRetirement.Should().BeFalse("nobody retired the record; its content was taken out");
+        read.Erasure!.Reason.Should().Be("sent by mistake");
+        (read with { Erasure = null, AppendedAt = stored.AppendedAt }).Should().Be(stored with { Body = null, AppendedAt = stored.AppendedAt });
+        erased.Should().Equal(read);
+        again.Should().Equal([read], "erasing twice is erasing once");
+        (await store.GetAsync(kept.Id, ct))!.Body.Should().NotBeNull();
+        (await store.HeadAsync(Qc, ct)).Should().Be(stored.Watermark);
+        var stream = new List<StoredDocument>();
+        await foreach (var document in store.StreamAsync(Qc, Watermark.Zero, ct))
+        {
+            stream.Add(document);
+        }
+
+        stream.Select(d => (d.Id, d.Erasure is not null)).Should().Equal((kept.Id, false), (stored.Id, true));
+    }
+
+    [Fact]
+    public async Task Erasing_a_record_takes_every_document_of_it_and_nothing_else()
+    {
+        var store = CreateStore();
+        var ct = TestContext.Current.CancellationToken;
+        var key = RecordKey.Create("a");
+        var first = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":1}"""), key, ct);
+        var other = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":2}"""), RecordKey.Create("A"), ct);
+        var elsewhere = await store.AppendAsync(Work, DocumentId.New(), Body("""{"n":3}"""), key, ct);
+        var unkeyed = await store.AppendAsync(Qc, DocumentId.New(), Body("null"), cancellationToken: ct);
+        var second = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":4}"""), key, ct);
+        var retirement = await store.RetireAsync(Qc, DocumentId.New(), key, ct);
+
+        var erased = await store.EraseAsync(Qc, ErasureTarget.Of(key), "asked to", ct);
+        var later = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":5}"""), key, ct);
+
+        erased.Select(d => d.Id).Should().Equal(first.Id, second.Id);
+        erased.Should().OnlyContain(d => d.Body == null && d.Erasure != null);
+        foreach (var id in new[] { other.Id, elsewhere.Id, unkeyed.Id, later.Id })
+        {
+            (await store.GetAsync(id, ct))!.Should().Match<StoredDocument>(d => d.Body != null && d.Erasure == null);
+        }
+
+        (await store.GetAsync(retirement.Id, ct))!.IsRetirement.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Erasing_what_is_not_there_erases_nothing()
+    {
+        var store = CreateStore();
+        var ct = TestContext.Current.CancellationToken;
+        var held = await store.AppendAsync(Qc, DocumentId.New(), Body("""{"n":1}"""), cancellationToken: ct);
+        var retirement = await store.RetireAsync(Qc, DocumentId.New(), RecordKey.Create("gone"), ct);
+
+        (await store.EraseAsync(Work, ErasureTarget.Of(held.Id), "wrong form type", ct)).Should().BeEmpty();
+        (await store.EraseAsync(Qc, ErasureTarget.Of(DocumentId.New()), "unknown", ct)).Should().BeEmpty();
+        (await store.EraseAsync(Qc, ErasureTarget.Of(RecordKey.Create("gone")), "only a retirement", ct)).Should().BeEmpty();
+        (await store.EraseAsync(Qc, ErasureTarget.Of(retirement.Id), "a retirement", ct)).Should().BeEmpty();
+
+        (await store.GetAsync(held.Id, ct))!.Body.Should().NotBeNull();
+    }
+
+    /// <summary>A sender that retries must not put back what was taken out — not alone, not in a batch, and not by retiring under the id.</summary>
+    [Fact]
+    public async Task Nothing_is_stored_under_an_erased_id_again()
+    {
+        var store = CreateStore();
+        var ct = TestContext.Current.CancellationToken;
+        var key = RecordKey.Create("a");
+        var id = DocumentId.New();
+        await store.AppendAsync(Qc, id, Body("""{"n":1}"""), key, ct);
+        await store.EraseAsync(Qc, ErasureTarget.Of(id), "asked to", ct);
+
+        var resent = await store.AppendAsync(Qc, id, Body("""{"n":1}"""), key, ct);
+        var retired = await store.RetireAsync(Qc, id, key, ct);
+        var fresh = DocumentId.New();
+        var batch = () => store.AppendManyAsync(Qc, [RawAppend.Document(fresh, Body("""{"n":2}""")), RawAppend.Document(id, Body("""{"n":1}"""), key)], ct);
+
+        resent.Should().Match<StoredDocument>(d => d.Body == null && d.Erasure != null);
+        retired.Erasure.Should().NotBeNull();
+        (await batch.Should().ThrowAsync<DocumentErasedException>()).Which.Id.Should().Be(id);
+        (await store.GetAsync(id, ct))!.Body.Should().BeNull();
+        (await store.GetAsync(fresh, ct)).Should().BeNull("a refused batch stores nothing");
+    }
+
+    [Fact]
     public async Task Get_returns_null_for_unknown_id()
     {
         var store = CreateStore();

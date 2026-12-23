@@ -68,6 +68,13 @@ internal sealed partial class FormbaseProblemHandler(ILogger<FormbaseProblemHand
                 "The idempotency key already belongs to another request",
                 e.Message),
 
+            // 410: what this id named is gone for good, so a sender that retries should stop, not wait.
+            DocumentErasedException e => Problem(
+                StatusCodes.Status410Gone,
+                "document-erased",
+                "The document was erased",
+                e.Message),
+
             // 409: the request is fine on its own; it conflicts with another form type's declaration,
             // and moving that one (or choosing another name) makes it acceptable.
             // 409, not 503: the store answered, so retrying changes nothing — the declaration it was

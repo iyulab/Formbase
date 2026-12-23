@@ -51,6 +51,45 @@ public sealed class FormbaseEngine
         => _intake.RetireAsync(type, recordKey, idempotencyId, cancellationToken);
 
     /// <summary>
+    /// Erases the content of one document or of every document of one record: from the raw store first, then from the
+    /// projected tables. The documents keep their place in the stream and say when and why they were erased. This is not a
+    /// retirement (<see cref="RetireAsync"/>), which keeps the history; what is erased cannot be read back from anywhere the engine keeps
+    /// it. It does not reach backups, the database's own log and unreused pages, or whoever read the content before.
+    /// </summary>
+    /// <param name="type">The form type the documents were accepted under.</param>
+    /// <param name="target">The document, or the record.</param>
+    /// <param name="reason">Why, in one line (<see cref="DocumentErasure.IsReason"/>); kept and read back, so it must not repeat what is erased.</param>
+    /// <param name="cancellationToken">Stops the erasure before the raw content is gone; from then on it runs to its end.</param>
+    /// <returns>What was erased, and whether the projected tables are known to be clear of it.</returns>
+    /// <exception cref="ArgumentException"><paramref name="reason"/> cannot be a reason.</exception>
+    public async Task<ErasureResult> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (!DocumentErasure.IsReason(reason))
+        {
+            throw new ArgumentException($"An erasure's reason is one line of at most {DocumentErasure.MaxReasonLength} characters.", nameof(reason));
+        }
+
+        var erased = await _rawStore.EraseAsync(type, target, reason, cancellationToken).ConfigureAwait(false);
+        if (erased.Count == 0)
+        {
+            return new ErasureResult(erased, ProjectionCleared: true, []);
+        }
+
+        try
+        {
+            // The raw content is gone, so a caller that leaves now must not leave the tables behind.
+            var uncleared = await _projector.WithdrawAsync(type, [.. erased.Select(d => d.Id)], CancellationToken.None).ConfigureAwait(false);
+            return new ErasureResult(erased, uncleared.Count == 0, uncleared);
+        }
+        catch (Exception)
+        {
+            // Whatever failed, the raw content is erased, and a failure in place of that answer would hide it.
+            return new ErasureResult(erased, ProjectionCleared: false, []);
+        }
+    }
+
+    /// <summary>
     /// Accepts a batch of one form type's documents and retirements in one durable write — all or none
     /// (see <see cref="IIntakeService.AcceptManyAsync"/>). The way to fill a store: each accept on its own
     /// waits for its own durable commit.
@@ -107,7 +146,7 @@ public sealed class FormbaseEngine
 
         var page = await ReadDocumentsAsync(definition.ParentType, after, limit, cancellationToken).ConfigureAwait(false);
         return new SectionRowPage(
-            [.. page.Documents.Select(d => new SectionDocumentRows(d, d.IsRetirement ? null : SectionRows.Expand(d, definition)))],
+            [.. page.Documents.Select(d => new SectionDocumentRows(d, d.Body is null ? null : SectionRows.Expand(d, definition)))],
             page.RawHead);
     }
 

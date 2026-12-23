@@ -73,6 +73,7 @@ public sealed class IncrementalProjectionTests : IDisposable
         var random = new Random(seed);
         var keys = Enumerable.Range(0, 6).Select(i => RecordKey.Create($"k{i}")).ToArray();
         var modes = new List<ProjectionMode>();
+        var accepted = new List<DocumentId>();
 
         for (var step = 0; step < 120; step++)
         {
@@ -84,6 +85,21 @@ public sealed class IncrementalProjectionTests : IDisposable
                 continue;
             }
 
+            if (roll is >= 12 and < 18 && accepted.Count > 0)
+            {
+                // Erased and withdrawn between two projections: the table and the recorded skips stay what a rebuild over the erased stream
+                // leaves — of what was projected so far; what was not yet is the next projection's.
+                var target = random.Next(2) == 0 ? ErasureTarget.Of(accepted[random.Next(accepted.Count)]) : ErasureTarget.Of(keys[random.Next(keys.Length)]);
+                var erased = await stores.Raw.EraseAsync(Qc, target, "asked to", TestContext.Current.CancellationToken);
+                (await projector.WithdrawAsync(Qc, [.. erased.Select(d => d.Id)], TestContext.Current.CancellationToken)).Should().BeEmpty();
+                if (await stores.State.GetAsync(Qc, TestContext.Current.CancellationToken) is { } at && at.Watermark == await stores.Raw.HeadAsync(Qc, TestContext.Current.CancellationToken))
+                {
+                    await AssertEqualsRebuildAsync(stores, hints, $"{backend} seed {seed} window {window} erased at step {step}");
+                }
+
+                continue;
+            }
+
             var key = roll < 30 ? (RecordKey?)null : keys[random.Next(keys.Length)];
             if (key is { } retired && roll >= 92)
             {
@@ -91,7 +107,7 @@ public sealed class IncrementalProjectionTests : IDisposable
                 continue;
             }
 
-            await stores.Raw.AppendAsync(Qc, DocumentId.New(), DocumentBody.Parse(Body(random, step)), key, TestContext.Current.CancellationToken);
+            accepted.Add((await stores.Raw.AppendAsync(Qc, DocumentId.New(), DocumentBody.Parse(Body(random, step)), key, TestContext.Current.CancellationToken)).Id);
         }
 
         modes.Add((await projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).Mode);

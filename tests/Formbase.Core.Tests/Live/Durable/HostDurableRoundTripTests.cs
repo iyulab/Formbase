@@ -27,6 +27,8 @@ namespace Formbase.Core.Tests.Live.Durable;
 public sealed class HostDurableRoundTripTests : IAsyncLifetime
 {
     private readonly DurableFixture _fixture;
+    private static readonly string ErasingKey = new('e', 32);
+
     private WebApplicationFactory<Program>? _factory;
     private HttpClient _client = null!;
 
@@ -44,6 +46,7 @@ public sealed class HostDurableRoundTripTests : IAsyncLifetime
             builder.UseSetting("Formbase:MorphDb:Url", _fixture.MorphDbUrl);
             builder.UseSetting("Formbase:MorphDb:Secret", _fixture.MorphDbSecret);
             builder.UseSetting("Formbase:MorphDb:ProjectId", _fixture.MorphDbProjectId.ToString());
+            builder.UseSetting("Formbase:Access:EraseKeys:0", ErasingKey);
         });
 
         _client = _factory.CreateClient();
@@ -95,6 +98,45 @@ public sealed class HostDurableRoundTripTests : IAsyncLifetime
         var record = records.GetProperty("rows")[0].GetProperty("record");
         record.GetProperty("document").GetGuid().Should().Be(documentId, "the row names the document it was projected from");
         record.GetProperty("key").ValueKind.Should().Be(JsonValueKind.Null, "the document was sent without a record key");
+    }
+
+    /// <summary>
+    /// What «erased» claims, looked for where the content was: neither the raw table nor the projected one holds it, read
+    /// from the databases and not through the engine that says so — and the projection is current without a rebuild.
+    /// </summary>
+    [Fact]
+    public async Task Erased_content_is_in_neither_database()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var type = NewFormType();
+        await DeclareAsync(type);
+        var kept = await AcceptAsync(type, """{"total":1}""");
+        var erased = await AcceptAsync(type, """{"total":86753}""");
+        await _client.PostAsync($"/formtypes/{type}/projection", null, ct);
+        (await RawTextAsync()).Should().Contain("86753");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/formtypes/{type}/erasures")
+        {
+            Content = JsonContent.Create(new { documentId = erased.GetProperty("documentId").GetGuid(), reason = "asked to" }),
+        };
+        request.Headers.Authorization = new("Bearer", ErasingKey);
+        var reply = await ReadAsync(await _client.SendAsync(request, ct));
+
+        reply.GetProperty("projectionCleared").GetBoolean().Should().BeTrue(reply.GetRawText());
+        (await RawTextAsync()).Should().NotContain("86753").And.Contain("asked to");
+        var rows = await _fixture.CreateMorphDbClient().Data.QueryAsync(type, cancellationToken: ct);
+        rows.Data.Should().ContainSingle();
+        JsonSerializer.Serialize(rows.Data).Should().Contain(kept.GetProperty("documentId").GetString()).And.NotContain("86753");
+        var status = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/projection", ct));
+        status.GetProperty("state").GetString().Should().Be("projected");
+
+        async Task<string> RawTextAsync()
+        {
+            await using var source = _fixture.CreateIndependentDataSource();
+            await using var command = source.CreateCommand("SELECT string_agg(d::text, ' ') FROM formbase.raw_documents d WHERE form_type = $1");
+            command.Parameters.AddWithValue(type);
+            return (string)(await command.ExecuteScalarAsync(ct))!;
+        }
     }
 
     /// <summary>
@@ -239,6 +281,7 @@ public sealed class HostDurableRoundTripTests : IAsyncLifetime
             builder.UseSetting("Formbase:MorphDb:Url", _fixture.MorphDbUrl);
             builder.UseSetting("Formbase:MorphDb:Secret", _fixture.MorphDbSecret);
             builder.UseSetting("Formbase:MorphDb:ProjectId", _fixture.MorphDbProjectId.ToString());
+            builder.UseSetting("Formbase:Access:EraseKeys:0", ErasingKey);
         });
         using var client = restarted.CreateClient();
 

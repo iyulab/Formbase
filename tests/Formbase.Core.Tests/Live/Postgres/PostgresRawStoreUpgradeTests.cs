@@ -100,7 +100,10 @@ public sealed class PostgresRawStoreUpgradeTests
 
         old!.Key.Should().Be(RecordKey.Create("k"));
         old.DeclarationSeq.Should().BeNull();
+        old.Erasure.Should().BeNull();
         (await store.GetAsync(next.Id, ct))!.DeclarationSeq.Should().Be(0);
+        (await store.EraseAsync(Invoice, ErasureTarget.Of(old.Id), "asked to", ct)).Should().ContainSingle(d => d.Body == null && d.Erasure != null,
+            "a document from before the upgrade can be erased as any other");
     }
 
     [Fact]

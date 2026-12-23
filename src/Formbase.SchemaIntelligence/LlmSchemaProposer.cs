@@ -77,7 +77,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
     /// </summary>
     private sealed class Observation
     {
-        private readonly List<(Watermark At, JsonElement Root)> _samples = new(SampleLimit);
+        private readonly List<(Watermark At, DocumentId Id, JsonElement Root)> _samples = new(SampleLimit);
         private readonly List<string> _keys = [];
         private readonly Dictionary<string, int> _answered = new(StringComparer.Ordinal);
         private int _objects;
@@ -85,6 +85,8 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         public Watermark ReadTo { get; private set; } = Watermark.Zero;
 
         public IReadOnlyList<Watermark> Shown => [.. _samples.Select(s => s.At)];
+
+        public IReadOnlyList<DocumentId> SampleIds => [.. _samples.Select(s => s.Id)];
 
         public IReadOnlyList<JsonElement> Samples => [.. _samples.Select(s => s.Root)];
 
@@ -128,13 +130,13 @@ public sealed class LlmSchemaProposer : ISchemaProposer
 
             if (_samples.Count < SampleLimit)
             {
-                _samples.Add((document.Watermark, root));
+                _samples.Add((document.Watermark, document.Id, root));
             }
             else if (root.EnumerateObject().Any(p => !Shows(p.Name, except: -1))
                 && Enumerable.Range(0, SampleLimit).Reverse().FirstOrDefault(i => AddsNothing(i, root), -1) is >= 0 and var spare)
             {
                 _samples.RemoveAt(spare);
-                _samples.Add((document.Watermark, root));
+                _samples.Add((document.Watermark, document.Id, root));
             }
         }
 
@@ -198,12 +200,12 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         await memo.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (head > memo.Seen.ReadTo)
+            await ReadOnAsync(type, memo.Seen, head, cancellationToken).ConfigureAwait(false);
+            if (NeedsAsking() && await AnyErasedAsync(memo.Seen.SampleIds, cancellationToken).ConfigureAwait(false))
             {
-                await foreach (var document in _rawStore.StreamAsync(type, memo.Seen.ReadTo, cancellationToken).ConfigureAwait(false))
-                {
-                    memo.Seen.Read(document);
-                }
+                // Kept from before it was erased: what was taken out of the store is not sent to a model from memory.
+                memo.Seen = new Observation();
+                await ReadOnAsync(type, memo.Seen, head, cancellationToken).ConfigureAwait(false);
             }
 
             var keys = memo.Seen.ShownKeys;
@@ -213,9 +215,9 @@ public sealed class LlmSchemaProposer : ISchemaProposer
                 return null;
             }
 
-            var shown = memo.Seen.Shown;
-            if (!memo.Has || !memo.Shown.SequenceEqual(shown) || !memo.Claimed.SameAs(claimed))
+            if (NeedsAsking())
             {
+                var shown = memo.Seen.Shown;
                 memo.Columns = await AskAsync(type, memo.Seen.Samples, keys, claimed, cancellationToken).ConfigureAwait(false);
                 memo.Shown = shown;
                 memo.Claimed = claimed;
@@ -230,6 +232,32 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         {
             memo.Gate.Release();
         }
+
+        bool NeedsAsking() => !memo.Has || !memo.Shown.SequenceEqual(memo.Seen.Shown) || !memo.Claimed.SameAs(claimed);
+    }
+
+    private async Task ReadOnAsync(FormTypeRef type, Observation seen, Watermark head, CancellationToken cancellationToken)
+    {
+        if (head > seen.ReadTo)
+        {
+            await foreach (var document in _rawStore.StreamAsync(type, seen.ReadTo, cancellationToken).ConfigureAwait(false))
+            {
+                seen.Read(document);
+            }
+        }
+    }
+
+    private async Task<bool> AnyErasedAsync(IReadOnlyList<DocumentId> samples, CancellationToken cancellationToken)
+    {
+        foreach (var id in samples)
+        {
+            if (await _rawStore.GetAsync(id, cancellationToken).ConfigureAwait(false) is { Erasure: not null })
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task<IReadOnlyList<ColumnDef>> AskAsync(

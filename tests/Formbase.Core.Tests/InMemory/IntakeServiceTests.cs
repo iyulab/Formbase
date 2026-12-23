@@ -391,6 +391,9 @@ public class IntakeServiceTests
 
     private sealed class ThrowingRawStore : IRawStore
     {
+        public Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("backing store down");
+
         public Task<StoredDocument> AppendAsync(FormTypeRef type, DocumentId id, DocumentBody body, RecordKey? key = null, CancellationToken cancellationToken = default)
             => throw new InvalidOperationException("backing store down");
 

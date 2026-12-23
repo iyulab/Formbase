@@ -61,7 +61,7 @@ public sealed class RawAppend
     public bool Repeats(FormTypeRef type, StoredDocument held)
     {
         ArgumentNullException.ThrowIfNull(held);
-        return held.Type == type && Carries(held.Key, held.Body);
+        return held.Erasure is null && held.Type == type && Carries(held.Key, held.Body);
     }
 
     /// <summary>
@@ -101,8 +101,15 @@ public sealed class RawAppend
     /// append's id, is not what this append stores.
     /// </summary>
     /// <exception cref="Errors.IdempotencyKeyReusedException"><paramref name="held"/> is another request.</exception>
+    /// <exception cref="Errors.DocumentErasedException">The content of <paramref name="held"/> was erased, whatever this append carries.</exception>
     public void EnsureRepeats(FormTypeRef type, StoredDocument held)
     {
+        ArgumentNullException.ThrowIfNull(held);
+        if (held.Erasure is not null)
+        {
+            throw new Errors.DocumentErasedException(Id);
+        }
+
         if (!Repeats(type, held))
         {
             throw new Errors.IdempotencyKeyReusedException(Id, type, held.Type);

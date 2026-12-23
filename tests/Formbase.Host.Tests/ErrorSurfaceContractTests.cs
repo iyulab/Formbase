@@ -41,6 +41,7 @@ public sealed class ErrorSurfaceContractTests : IClassFixture<WebApplicationFact
         ("POST", "/formtypes/{type}/documents"),
         ("GET", "/formtypes/{type}/documents"),
         ("GET", "/formtypes/{type}/rows"),
+        ("POST", "/formtypes/{type}/erasures"),
         ("GET", "/formtypes/{type}/declaration"),
         ("GET", "/formtypes/{type}/declaration/history"),
         ("PUT", "/formtypes/{type}/declaration"),
@@ -95,7 +96,7 @@ public sealed class ErrorSurfaceContractTests : IClassFixture<WebApplicationFact
             // One body every route can read — a declaration to the declaration route, a document to the others — so that
             // the form type is what is wrong with the request.
             Content = new StringContent(
-                """{"tableName":"orders","declarationVersion":1,"fields":[{"name":"total","type":"integer"}],"total":1}""", Encoding.UTF8, "application/json")
+                """{"tableName":"orders","declarationVersion":1,"fields":[{"name":"total","type":"integer"}],"total":1,"reason":"asked to"}""", Encoding.UTF8, "application/json")
         };
 
         var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);
@@ -120,7 +121,7 @@ public sealed class ErrorSurfaceContractTests : IClassFixture<WebApplicationFact
             new HttpMethod(method),
             template.Replace("{type}", "%20", StringComparison.Ordinal))
         {
-            Content = new StringContent("""{"total":1}""", Encoding.UTF8, "application/json")
+            Content = new StringContent("""{"total":1,"reason":"asked to"}""", Encoding.UTF8, "application/json")
         };
 
         var response = await _client.SendAsync(request, TestContext.Current.CancellationToken);

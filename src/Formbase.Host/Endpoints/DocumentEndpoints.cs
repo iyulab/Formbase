@@ -2,6 +2,7 @@ using System.Text.Json;
 using Formbase.Core;
 using Formbase.Core.Errors;
 using Formbase.Core.Primitives;
+using Formbase.Host.Access;
 using Formbase.Host.Contracts;
 using Microsoft.AspNetCore.Mvc;
 
@@ -39,13 +40,32 @@ internal static class DocumentEndpoints
                 "refused with 409: its rows are sent inside the parent document. " +
                 "Send an Idempotency-Key header to make re-submission safe: the same key with the same " +
                 "request returns the same document without appending a second copy. A key already used " +
-                "for another request (another form type, record key, or body) is refused with 422. " +
+                "for another request (another form type, record key, or body) is refused with 422, and one whose document was erased with 410. " +
                 "Name a `recordKey` to make the document a correction of that record: the projection shows " +
                 "only the record's latest document. Without one, the document is a record of its own.")
             .Produces<AcceptedDocumentResponse>(StatusCodes.Status201Created)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status410Gone)
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
+
+        routes.MapPost("/formtypes/{type}/erasures", EraseAsync)
+            .WithName("EraseContent")
+            .WithSummary("Erases the content of a document or of a record")
+            .WithDescription(
+                "Takes the content of one document (`documentId`), or of every document of one record (`recordKey`), out of the raw " +
+                "store and then out of the projected tables. It cannot be undone, and only a key configured under " +
+                "`Formbase:Access:EraseKeys` may ask for it: a host without one refuses everybody with 403. The documents keep " +
+                "their place in the stream — id, watermark, record key, time — and read back with a null `body` and `erased`, " +
+                "which gives the time and the `reason`. The reason is kept: do not repeat in it what is being erased. " +
+                "A record whose latest document is erased leaves the projection, and its earlier version does not come back. " +
+                "`projectionCleared: false` means the raw content is gone and a table may still answer it: send the request " +
+                "again, which is always safe. `notReached` names where the content may still be. To take a record out and " +
+                "keep its history, retire it instead.")
+            .Produces<ErasureResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
 
         routes.MapGet("/formtypes/{type}/documents", ListAsync)
             .WithName("ListDocuments")
@@ -153,6 +173,58 @@ internal static class DocumentEndpoints
         // A repeat of an accepted key answers exactly as the first call did — that identity is the
         // whole point of the key, so the reply must not encode which attempt this was.
         return Results.Created($"/documents/{id.Value}", new AcceptedDocumentResponse(id.Value, type, key?.Value));
+    }
+
+    /// <summary>Where erased content may still be: said with every erasure, so that «erased» is not read as more than it is.</summary>
+    private static readonly string[] NotReached =
+    [
+        "backups of the stores",
+        "the database's own log, and space it has not reused yet",
+        "whoever read the content before: applications, exports and webhooks of the projected table, a configured model",
+    ];
+
+    private static async Task<IResult> EraseAsync(
+        string type,
+        ErasureRequest request,
+        HttpRequest http,
+        AccessKeys keys,
+        FormbaseEngine engine,
+        CancellationToken cancellationToken)
+    {
+        var formType = FormTypeRef.Create(type);
+        if (!keys.MayErase(http))
+        {
+            return Results.Problem(
+                detail: "Erasing takes a key configured under Formbase:Access:EraseKeys, and this request presented none of them.",
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Erasing is not allowed",
+                type: "/problems/erasure-not-allowed");
+        }
+
+        if (!DocumentErasure.IsReason(request.Reason))
+        {
+            return Problem($"reason must be one line of at most {DocumentErasure.MaxReasonLength} characters.");
+        }
+
+        if (request.RecordKey is null == request.DocumentId is null || request.RecordKey is not null && string.IsNullOrWhiteSpace(request.RecordKey))
+        {
+            return Problem("Name what to erase: either recordKey, not blank, or documentId.");
+        }
+
+        var target = request.DocumentId is { } id ? ErasureTarget.Of(DocumentId.From(id)) : ErasureTarget.Of(RecordKey.Create(request.RecordKey!));
+        var result = await engine.EraseAsync(formType, target, request.Reason, cancellationToken).ConfigureAwait(false);
+        return result.Documents.Count == 0
+            ? Results.Problem(
+                detail: $"The form type '{type}' has no document with content under that {(request.DocumentId is null ? "record key" : "id")}.",
+                statusCode: StatusCodes.Status404NotFound,
+                title: "No such document",
+                type: "/problems/no-such-document")
+            : Results.Ok(new ErasureResponse(
+                type,
+                [.. result.Documents.Select(d => new ErasedDocumentResponse(d.Id.Value, d.Watermark.Value, d.Key?.Value, DocumentReads.ToResponse(d.Erasure)!))],
+                result.ProjectionCleared,
+                result.UnclearedTables,
+                NotReached));
     }
 
     /// <summary>

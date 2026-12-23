@@ -51,6 +51,7 @@ public sealed class Projector : IProjector
     private readonly ISchemaProposer _proposer;
     private readonly IProjectionStore _projectionStore;
     private readonly IProjectionState _projectionState;
+    private readonly IFieldHintSource? _declarations;
     private readonly IFieldHintHistory? _history;
     private readonly ProjectionWindow _window;
 
@@ -73,7 +74,110 @@ public sealed class Projector : IProjector
         _projectionState = projectionState;
         // The declarations a document was accepted under, when they keep a history: a field a document lacks is
         // told apart from one the document's own declaration did not yet have (ProjectionResult.NotYetDeclaredFieldCounts).
+        _declarations = declarations;
         _history = declarations as IFieldHintHistory;
+    }
+
+    public async Task<IReadOnlyList<string>> WithdrawAsync(FormTypeRef type, IReadOnlyCollection<DocumentId> documents, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        var declarations = await DeclarationsEverAsync(type, cancellationToken).ConfigureAwait(false);
+        var sections = declarations.SelectMany(d => d.Relations ?? []).Where(r => r.SectionField is not null).Select(r => r.Target).Distinct().ToList();
+
+        var uncleared = new List<string>(await WithdrawFromAsync(type, declarations, documents, cancellationToken).ConfigureAwait(false));
+        foreach (var section in sections)
+        {
+            uncleared.AddRange(await WithdrawFromAsync(
+                section, await DeclarationsEverAsync(section, cancellationToken).ConfigureAwait(false), documents, cancellationToken).ConfigureAwait(false));
+        }
+
+        return [.. uncleared.Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary>The declaration in force and, where they are kept, those before it: a table one of them named may still be there, with its rows.</summary>
+    private async Task<IReadOnlyList<FormTypeHints>> DeclarationsEverAsync(FormTypeRef type, CancellationToken cancellationToken)
+    {
+        var declarations = new List<FormTypeHints>();
+        if (_history is not null)
+        {
+            declarations.AddRange((await _history.ListRevisionsAsync(type, cancellationToken).ConfigureAwait(false)).Select(r => r.Declaration));
+        }
+
+        if (_declarations is not null && await _declarations.GetHintsAsync(type, cancellationToken).ConfigureAwait(false) is { } current)
+        {
+            declarations.Add(current);
+        }
+
+        return declarations;
+    }
+
+    /// <summary>
+    /// Removes the documents' rows, and what the last run recorded of them, from one form type's tables. The recorded stamp stays
+    /// as it is: the table is what a rebuild over the raw stream would leave, at the same watermark.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> WithdrawFromAsync(
+        FormTypeRef type, IReadOnlyList<FormTypeHints> declarations, IReadOnlyCollection<DocumentId> documents, CancellationToken cancellationToken)
+    {
+        var gate = _runGates.GetOrAdd(type, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var stamp = await _projectionState.GetAsync(type, cancellationToken).ConfigureAwait(false);
+            var tables = declarations.Select(d => d.TableName).ToHashSet(StringComparer.Ordinal);
+            if (stamp is not null)
+            {
+                tables.Add(stamp.TableName);
+            }
+            else if (tables.Count == 0 && await _proposer.ProposeAsync(type, cancellationToken).ConfigureAwait(false) is { } proposed)
+            {
+                // Nobody declared it and no run is recorded: a run that failed may have left the table a proposal named.
+                tables.Add(proposed.TableName);
+            }
+
+            var uncleared = new List<string>();
+            foreach (var table in tables)
+            {
+                try
+                {
+                    if (await _projectionStore.TableExistsAsync(table, cancellationToken).ConfigureAwait(false))
+                    {
+                        await _projectionStore.ReplaceRowsAsync(table, [], documents, [], cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // One table that does not answer keeps no other from being cleared; it is named to the caller.
+                    uncleared.Add(table);
+                }
+            }
+
+            if (stamp is null)
+            {
+                return uncleared;
+            }
+
+            var ids = documents.ToHashSet();
+            var settled = !await _projectionState.ChangePendingAsync(type, cancellationToken).ConfigureAwait(false);
+            if (settled && stamp.Verified
+                && ((await _projectionState.GetSkipsAsync(type, cancellationToken).ConfigureAwait(false)).Any(s => ids.Contains(s.DocumentId))
+                    || (await _projectionState.GetFieldSkipsAsync(type, cancellationToken).ConfigureAwait(false)).Any(s => ids.Contains(s.DocumentId))))
+            {
+                settled = await _projectionState.ApplyProjectedDeltaAsync(type, stamp.Watermark, stamp, [], documents, [], [], cancellationToken).ConfigureAwait(false);
+            }
+
+            // A run of another process over the same stores may have read the content before it was erased and be writing it
+            // now: it said it is changing the table, or it recorded itself while this looked.
+            if (!settled || await _projectionState.GetAsync(type, cancellationToken).ConfigureAwait(false) != stamp)
+            {
+                uncleared.Add(stamp.TableName);
+            }
+
+            return uncleared;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     public async Task<ProjectionResult> ProjectAsync(FormTypeRef type, CancellationToken cancellationToken = default)

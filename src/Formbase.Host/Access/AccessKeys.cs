@@ -13,6 +13,10 @@ namespace Formbase.Host.Access;
 /// it starts. More than one may be configured so a key can be rotated without a moment in which the
 /// old one is refused and the new one not yet deployed.
 /// </para>
+/// <para>
+/// Erasing a document's content cannot be undone, so an access key does not allow it: the keys under
+/// <c>Formbase:Access:EraseKeys</c> do, and none is configured unless somebody does. Such a key is an access key as well.
+/// </para>
 /// </summary>
 internal sealed class AccessKeys
 {
@@ -22,9 +26,16 @@ internal sealed class AccessKeys
     /// </summary>
     internal const int MinimumLength = 32;
 
-    private readonly byte[][] _digests;
+    private const string Scheme = "Bearer ";
 
-    private AccessKeys(byte[][] digests) => _digests = digests;
+    private readonly byte[][] _digests;
+    private readonly byte[][] _erasing;
+
+    private AccessKeys(byte[][] digests, byte[][] erasing)
+    {
+        _digests = digests;
+        _erasing = erasing;
+    }
 
     /// <summary>Whether a key is required at all — false when none is configured.</summary>
     public bool Required => _digests.Length > 0;
@@ -32,7 +43,12 @@ internal sealed class AccessKeys
     /// <exception cref="HostConfigurationException">A configured key is shorter than <see cref="MinimumLength"/>.</exception>
     public static AccessKeys From(IConfiguration configuration)
     {
-        var keys = configuration.GetSection("Formbase:Access:Keys").GetChildren()
+        return new AccessKeys(Digests(configuration, "Formbase:Access:Keys"), Digests(configuration, "Formbase:Access:EraseKeys"));
+    }
+
+    private static byte[][] Digests(IConfiguration configuration, string section)
+    {
+        var keys = configuration.GetSection(section).GetChildren()
             .Select(child => child.Value)
             .Where(value => !string.IsNullOrEmpty(value))
             .Select(value => value!)
@@ -42,22 +58,33 @@ internal sealed class AccessKeys
         {
             // The key itself is not echoed: the message is written to a log.
             throw new HostConfigurationException(
-                $"Formbase:Access:Keys holds a key shorter than {MinimumLength} characters; generate a longer one.");
+                $"{section} holds a key shorter than {MinimumLength} characters; generate a longer one.");
         }
 
-        return new AccessKeys(keys.Select(Digest).ToArray());
+        return keys.Select(Digest).ToArray();
     }
 
     /// <summary>
-    /// Whether <paramref name="presented"/> is one of the keys. Compared as fixed-length digests in
+    /// Whether <paramref name="request"/> presents one of the keys, an erasing one included. Compared as fixed-length digests in
     /// constant time, so neither the length nor the first differing character of a key can be learned
     /// from how long a refusal takes.
     /// </summary>
-    public bool Accepts(string presented)
+    public bool Accepts(HttpRequest request) => Presents(request, _digests) | Presents(request, _erasing);
+
+    /// <summary>Whether <paramref name="request"/> presents a key that may erase. On a host that asks for no access key, too: nobody may unless a key says so.</summary>
+    public bool MayErase(HttpRequest request) => Presents(request, _erasing);
+
+    private static bool Presents(HttpRequest request, byte[][] keys)
     {
-        var digest = Digest(presented);
+        var header = request.Headers.Authorization.ToString();
+        if (!header.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var digest = Digest(header[Scheme.Length..].Trim());
         var accepted = false;
-        foreach (var key in _digests)
+        foreach (var key in keys)
         {
             accepted |= CryptographicOperations.FixedTimeEquals(digest, key);
         }

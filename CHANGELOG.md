@@ -4,11 +4,23 @@
 
 ### Added
 
+- `POST /formtypes/{type}/erasures` takes the content of one document, or of every document of one record, out of the raw store
+  and then out of the projected tables (`FormbaseEngine.EraseAsync`). The documents keep their place in the stream and read back
+  with a null `body` and `erased`, which says when and why. Nobody may erase until a key is configured under
+  `Formbase:Access:EraseKeys`; an access key does not allow it. The reply says whether every projected table was seen without
+  the content, and what an erasure does not reach. A request under an erased document's `Idempotency-Key` is `410`
+  `/problems/document-erased`. PostgreSQL schemas and SQLite files from an earlier version gain the two columns on first use.
 - A projection names the fields the documents carry and no declared column reads: `undeclaredFields` on
   `POST /formtypes/{type}/projection` (`ProjectionResult.UndeclaredFields`), each with its source key, how many records carry it and one
   document that does. A field renamed at the sender showed only as the old name's absence, and a field newly sent showed nowhere. At
   most 100 are named; `undeclaredFieldsTruncated` says when there were more.
 - `RelationDef.SectionField` — a schema proposer that delivers a repeated section names the array its rows are cut from.
+
+### Changed
+
+- `IRawStore` has `EraseAsync` and `IProjector` has `WithdrawAsync`; an implementation of either adds it.
+- `StoredDocument.Body` is null for an erased document as well as for a retirement, and `IsRetirement` is true of a retirement only: a
+  reader that took «not a retirement» to mean «has a body» asks for the body instead.
 
 ### Fixed
 
@@ -23,7 +35,7 @@
 
 ### Documentation
 
-- `docs/API.md` says that retiring a record does not erase it, and which documents a configured model is sent.
+- `docs/API.md` says that retiring a record does not erase it, how content is erased, and which documents a configured model is sent.
 
 ## 0.42.1
 

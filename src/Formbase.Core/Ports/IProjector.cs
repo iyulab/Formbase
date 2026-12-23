@@ -11,4 +11,14 @@ namespace Formbase.Core.Ports;
 public interface IProjector
 {
     Task<ProjectionResult> ProjectAsync(FormTypeRef type, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Takes the rows cut from <paramref name="documents"/> of <paramref name="type"/> out of every table they were
+    /// projected into — the form type's, its repeated sections', and tables an earlier declaration named — without
+    /// projecting anything, so it costs those rows and not a rebuild. For documents whose content the raw store has erased
+    /// <em>already</em>: a run that begins afterwards reads them without content, and one under way in this process is
+    /// waited for. Safe to repeat.
+    /// </summary>
+    /// <returns>The tables that may still hold such a row: the store did not answer for them, or a run of another process was changing them. Empty when every table is known to be clear.</returns>
+    Task<IReadOnlyList<string>> WithdrawAsync(FormTypeRef type, IReadOnlyCollection<DocumentId> documents, CancellationToken cancellationToken = default);
 }

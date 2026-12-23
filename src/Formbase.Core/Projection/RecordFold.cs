@@ -6,7 +6,9 @@ namespace Formbase.Core.Projection;
 /// Folds a raw stream into its records: what a reader that wants the current state — not the history —
 /// sees. A document without a key is a record of its own. Of the documents sharing a key, only the one
 /// with the latest watermark stands, and if that one is a retirement the record is gone. A key retired
-/// and then appended again is a record again: the fold looks only at each key's latest document.
+/// and then appended again is a record again: the fold looks only at each key's latest document. A document
+/// whose content was erased counts as a retirement does: as its key's latest it takes the record out, and
+/// what came before it does not come back.
 /// </summary>
 /// <remarks>
 /// The projector folds this way before mapping, so a superseded document neither becomes a row nor
@@ -29,7 +31,7 @@ public static class RecordFold
         {
             if (document.Key is not { } key)
             {
-                if (!document.IsRetirement)
+                if (document.Body is not null)
                 {
                     standing.Add(document);
                 }
@@ -43,7 +45,7 @@ public static class RecordFold
             }
         }
 
-        standing.AddRange(latestByKey.Values.Where(d => !d.IsRetirement));
+        standing.AddRange(latestByKey.Values.Where(d => d.Body is not null));
         standing.Sort((a, b) => a.Watermark.Value.CompareTo(b.Watermark.Value));
         return standing;
     }

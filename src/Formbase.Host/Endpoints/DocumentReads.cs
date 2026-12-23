@@ -41,7 +41,8 @@ internal static class DocumentReads
                 d.Document.Key?.Value,
                 d.Document.IsRetirement,
                 [.. (d.Expansion?.Rows ?? []).Select(r => new SectionRowResponse(r.Position, r.Citation, r.Record, r.Body))],
-                d.Expansion?.Refusal))],
+                d.Expansion?.Refusal,
+                ToResponse(d.Document.Erasure)))],
             page.RawHead.Value);
     }
 
@@ -58,5 +59,8 @@ internal static class DocumentReads
             stored.Body?.Root,
             stored.Key?.Value,
             stored.IsRetirement,
-            stored.DeclarationSeq);
+            stored.DeclarationSeq,
+            ToResponse(stored.Erasure));
+
+    internal static ErasedResponse? ToResponse(DocumentErasure? erasure) => erasure is null ? null : new(erasure.At, erasure.Reason);
 }

@@ -22,7 +22,7 @@ namespace Formbase.Sqlite;
 /// and process using the file, and the check for an existing id cannot race the insert. A batch
 /// (<see cref="AppendManyAsync"/>) runs in one such transaction, so it commits — and syncs to disk — once.</para>
 /// <para><b>A file from an earlier version is upgraded in place</b> on first use: the record-key and
-/// retirement and declaration-sequence columns are added, and every document already in it reads back as a
+/// retirement, declaration-sequence and erasure columns are added, and every document already in it reads back as a
 /// record of its own, accepted under a declaration that is not known (<see cref="StoredDocument.DeclarationSeq"/> is null).</para>
 /// </remarks>
 public sealed class SqliteRawStore : IRawStore
@@ -41,17 +41,20 @@ public sealed class SqliteRawStore : IRawStore
             appended_at TEXT    NOT NULL,
             record_key  TEXT    NULL,
             retired     INTEGER NOT NULL DEFAULT 0,
-            declaration_seq INTEGER NULL
+            declaration_seq INTEGER NULL,
+            erased_at   TEXT    NULL,
+            erase_reason TEXT   NULL
         );
         CREATE INDEX IF NOT EXISTS ix_fb_raw_documents_type_watermark ON fb_raw_documents (form_type, watermark);
         """;
 
     // A retirement has no body, but a file created before retirements existed holds the body column as
     // NOT NULL, which SQLite cannot relax in place. So retirement is its own column, and the body column
-    // of a retirement holds this placeholder, which is never read back as content.
+    // of a retirement holds this placeholder, which is never read back as content. An erased document's
+    // holds it too, and erased_at says which it is.
     private const string RetiredBodyPlaceholder = "null";
 
-    private const string SelectColumns = "SELECT id, form_type, body, watermark, appended_at, record_key, retired, declaration_seq FROM fb_raw_documents";
+    private const string SelectColumns = "SELECT id, form_type, body, watermark, appended_at, record_key, retired, declaration_seq, erased_at, erase_reason FROM fb_raw_documents";
 
     private readonly SqliteDatabase _database;
     private readonly TimeProvider _clock;
@@ -174,6 +177,45 @@ public sealed class SqliteRawStore : IRawStore
         return new StoredDocument(append.Id, type, append.Body, new Watermark(watermark), ReadInstant(Format(appendedAt)), append.Key, append.DeclarationSeq);
     }
 
+    public async Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var covered = $"form_type = $type AND retired = 0 AND {(target.Document is null ? "record_key" : "id")} = $target";
+
+        SqliteCommand Command(string text)
+        {
+            var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = text;
+            command.Parameters.AddWithValue("$type", type.Value);
+            command.Parameters.AddWithValue("$target", target.Document is { } id ? id.Value.ToString("D") : target.Record!.Value.Value);
+            return command;
+        }
+
+        await using (var update = Command($"UPDATE fb_raw_documents SET body = '{RetiredBodyPlaceholder}', erased_at = $at, erase_reason = $reason WHERE {covered} AND erased_at IS NULL"))
+        {
+            update.Parameters.AddWithValue("$at", Format(_clock.GetUtcNow()));
+            update.Parameters.AddWithValue("$reason", reason);
+            await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var erased = new List<StoredDocument>();
+        await using (var select = Command($"{SelectColumns} WHERE {covered} ORDER BY watermark"))
+        {
+            await using var reader = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                erased.Add(ReadDocument(reader));
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return erased;
+    }
+
     public async Task<StoredDocument?> GetAsync(DocumentId id, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -226,11 +268,12 @@ public sealed class SqliteRawStore : IRawStore
     private static StoredDocument ReadDocument(SqliteDataReader reader) => new(
         new DocumentId(Guid.Parse(reader.GetString(0))),
         FormTypeRef.Create(reader.GetString(1)),
-        reader.GetInt64(6) != 0 ? null : DocumentBody.Parse(reader.GetString(2)),
+        reader.GetInt64(6) != 0 || !reader.IsDBNull(8) ? null : DocumentBody.Parse(reader.GetString(2)),
         new Watermark(reader.GetInt64(3)),
         ReadInstant(reader.GetString(4)),
         reader.IsDBNull(5) ? null : RecordKey.Create(reader.GetString(5)),
-        reader.IsDBNull(7) ? null : reader.GetInt32(7));
+        reader.IsDBNull(7) ? null : reader.GetInt32(7),
+        reader.IsDBNull(8) ? null : new DocumentErasure(ReadInstant(reader.GetString(8)), reader.GetString(9)));
 
     /// <summary>
     /// Brings a raw table created before record keys existed up to the current shape. Every row it held
@@ -255,6 +298,8 @@ public sealed class SqliteRawStore : IRawStore
             ("record_key", "TEXT NULL"),
             ("retired", "INTEGER NOT NULL DEFAULT 0"),
             ("declaration_seq", "INTEGER NULL"),
+            ("erased_at", "TEXT NULL"),
+            ("erase_reason", "TEXT NULL"),
         })
         {
             if (columns.Contains(column))

@@ -14,8 +14,6 @@ namespace Formbase.Host.Access;
 /// </summary>
 internal sealed partial class AccessKeyMiddleware
 {
-    private const string Scheme = "Bearer ";
-
     private readonly RequestDelegate _next;
     private readonly AccessKeys _keys;
 
@@ -39,8 +37,7 @@ internal sealed partial class AccessKeyMiddleware
             return;
         }
 
-        var header = context.Request.Headers.Authorization.ToString();
-        if (header.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase) && _keys.Accepts(header[Scheme.Length..].Trim()))
+        if (_keys.Accepts(context.Request))
         {
             await _next(context).ConfigureAwait(false);
             return;

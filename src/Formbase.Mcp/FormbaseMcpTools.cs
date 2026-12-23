@@ -61,7 +61,7 @@ internal sealed class FormbaseMcpTools(IFormbaseReadPort port, IOptions<Formbase
     }
 
     [McpServerTool(Name = "get_document", Title = "Read one stored document", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Reads one stored document by its id from the raw store, the source of truth: its form type, watermark, when it was appended, its body, the record key it corrects (if any) and whether it retires that record. Answers whether or not the form type has ever been projected. Read-only.")]
+    [Description("Reads one stored document by its id from the raw store, the source of truth: its form type, watermark, when it was appended, its body, the record key it corrects (if any) and whether it retires that record or had its content erased (when and why). Answers whether or not the form type has ever been projected. Read-only.")]
     public async Task<JsonElement> GetDocument(
         [Description("The document's id (a GUID).")] string id,
         CancellationToken cancellationToken) =>

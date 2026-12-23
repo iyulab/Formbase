@@ -29,6 +29,7 @@ GET    /formtypes/{type}/projection    # Read projection state
 GET    /formtypes/{type}/projection/skips  # Read what the projection could not map
 GET    /formtypes/{type}/records       # Query projected records
 DELETE /formtypes/{type}/records       # Retire a record (?recordKey=)
+POST /formtypes/{type}/erasures       # Erase the content of a document or a record (needs an erasing key; Since 0.43.0)
 GET    /settings                       # What this instance was composed as
 GET    /openapi/v1.json                # The generated OpenAPI document
 ```
@@ -89,6 +90,9 @@ present one of them:
 Authorization: Bearer <key>
 ```
 
+*Since 0.43.0.* Erasing content takes a key of its own. `Formbase__Access__EraseKeys__0` configures one — it is an access key that may
+also [erase](#erasing-content) — and with none configured nobody may, on a host without access keys too.
+
 A missing key and a wrong one are refused alike, with `401` and `/problems/access-key-required`.
 `/settings` and `/openapi` are not exempt: they name where the data is kept.
 
@@ -111,7 +115,7 @@ old one is removed. A key shorter than 32 characters is refused at startup as a 
   only.
 - **Documents leave the host only through the optional model.** When a model endpoint is configured and a form type
   has fields nobody declared, projecting that form type sends up to 20 of its stored documents, in full, to that
-  endpoint to infer the missing structure: the earliest ones, and a later one that brings a field none of those has, in
+  endpoint to infer the missing structure: the earliest ones, and (*Since 0.43.0*) a later one that brings a field none of those has, in
   place of one that adds nothing. Superseded documents are among them, since the stream is the history. With no model configured nothing is sent anywhere. Choose the endpoint as
   you would choose where the documents themselves may be stored.
 
@@ -255,8 +259,7 @@ DELETE /formtypes/orders/records?recordKey=order-1041
 ```
 
 **Retiring is not erasing.** A retirement is an append too — a document with no body — so the record's history stays
-readable and the projection stops showing it. No request removes the content of a stored document: what must not be
-kept has to be taken out before it is sent. Sending a document under the key again brings the record back.
+readable and the projection stops showing it. To take the content itself out, [erase it](#erasing-content) (*Since 0.43.0*). Sending a document under the key again brings the record back.
 Nothing checks that the key was ever used; retiring an unknown key appends a retirement and changes
 no row. `Idempotency-Key` works here as it does for intake.
 
@@ -280,6 +283,63 @@ no row. `Idempotency-Key` works here as it does for intake.
 
 ---
 
+## Erasing content
+
+*Since 0.43.0.* A stored document is never changed, with one exception: its content can be taken out — a password sent by mistake, personal
+data somebody asked to have removed.
+
+```http
+POST /formtypes/orders/erasures
+Authorization: Bearer <an erasing key>
+Content-Type: application/json
+
+{ "recordKey": "order-1041", "reason": "removal requested by the customer" }
+```
+
+```json
+{
+  "formType": "orders",
+  "documents": [
+    {
+      "documentId": "7c2e4b1a-9d3f-4e5a-8b6c-1d2e3f4a5b6c",
+      "watermark": 14,
+      "recordKey": "order-1041",
+      "erased": { "at": "2026-12-23T09:30:00+00:00", "reason": "removal requested by the customer" }
+    }
+  ],
+  "projectionCleared": true,
+  "unclearedTables": [],
+  "notReached": [
+    "backups of the stores",
+    "the database's own log, and space it has not reused yet",
+    "whoever read the content before: applications, exports and webhooks of the projected table, a configured model"
+  ]
+}
+```
+
+Name either `recordKey` — every document stored so far under it — or `documentId`, one document. It cannot be undone.
+
+- **Who may.** Only a caller presenting a key configured under `Formbase:Access:EraseKeys`; an access key that may write
+  may not erase, and with no erasing key configured the request is `403` `/problems/erasure-not-allowed` for everybody.
+- **What stays.** The document's place: its id, watermark, record key, append time and declaration. It reads back with a null
+  `body`, `"retired": false` and `erased`, which gives the time and the reason. A record key is not content — if yours names a
+  person, it stays.
+- **The reason is kept.** One line of at most 200 characters; do not repeat in it what is being erased.
+- **The projection.** The rows are removed from the form type's table, from its repeated sections' tables and from tables an
+  earlier declaration named, without a rebuild. An erased document counts as a retirement does: when it was its record's
+  latest, the record leaves the projection, and the version before it does not come back. A document sent under the record
+  key later, with a new `Idempotency-Key`, is a record again.
+- **`projectionCleared: false`** means the content is gone from the raw store and a projected table may still answer it — the
+  projection store did not answer, or another host over the same stores was projecting at that moment. `unclearedTables` names the
+  tables when they are known. Send the same request again; repeating it is always safe, and the first reason stands.
+- **The same `Idempotency-Key` stores nothing again**: `410` `/problems/document-erased`, so a sender that retries does not
+  put the content back.
+- **What it does not reach** is in `notReached`, in every reply. A copy somebody already read is theirs to remove.
+
+Nothing with content under the name is `404` `/problems/no-such-document`; a retirement has no content to erase.
+
+---
+
 ## Reading a document
 
 ```http
@@ -295,7 +355,8 @@ GET /documents/0f0e9a2c-3d4b-4c11-9a1e-6b8d5f2a7c33
   "body": { "customer": "ada", "total": 42 },
   "recordKey": null,
   "retired": false,
-  "declarationSeq": 2
+  "declarationSeq": 2,
+  "erased": null
 }
 ```
 
@@ -305,6 +366,9 @@ that form type's append-only stream.
 
 A retirement reads back with `"retired": true`, its `recordKey`, and `"body": null`. Read `retired`
 rather than testing the body: a document whose content is the JSON value `null` has a null body too.
+
+**`erased`** (*Since 0.43.0*) is null for a document that holds its content. Where the content was [erased](#erasing-content) it says when and
+why, with `"body": null` and `"retired": false`.
 
 **`declarationSeq`** says which declaration the document was accepted under: the `sequence` that
 `GET /formtypes/orders/declaration/history` lists, so `GET /formtypes/orders/declaration?seq=2` reads the form
@@ -335,7 +399,8 @@ GET /formtypes/orders/documents?after=12&limit=100
       "body": { "customer": "ada", "total": 42, "note": "rush" },
       "recordKey": null,
       "retired": false,
-      "declarationSeq": 2
+      "declarationSeq": 2,
+      "erased": null
     }
   ],
   "rawHead": 13
@@ -352,7 +417,7 @@ nothing has declared yet.
 
 Each document has the shape a single read returns. They come oldest first — every append, corrections
 and retirements included, because the stream is the history. A reader that wants the current records
-keeps, per `recordKey`, only the latest document and drops a key whose latest is a retirement.
+keeps, per `recordKey`, only the latest document and drops a key whose latest is a retirement or was [erased](#erasing-content) (*Since 0.43.0*, with the `erased` member above).
 
 **Page by watermark.** `after` is the last watermark you received (omit it, or send `0`, to start
 from the beginning); the next page begins after it. `rawHead` is the form type's latest watermark,
@@ -573,7 +638,7 @@ the array.
   (`7b0c2f1e-…/0`). Cite a row by its `name` and take it as given: a document is one version of a record, so the
   citation names the version a row was cut from while `record` stays the same across the record's corrections.
   A document whose section cannot be read answers `refusal` (the reason the projection's skip gives) and no rows; a
-  retirement holds none. A form type that is not a repeated section is `404` `/problems/not-a-section`.
+  retirement holds none, and neither does a document whose content was erased (*Since 0.43.0*: `erased` says when and why). A form type that is not a repeated section is `404` `/problems/not-a-section`.
 - **A section of values.** When the section declares one field beside its `keyField`, an item may be a
   value instead of an object — a checkbox group's chosen options, a list of tags — and each value becomes
   that field of its row: `"tags": ["rush", "fragile"]` is two rows. Each value can then be filtered on,
@@ -756,7 +821,7 @@ Four fields exist so that silence stays visible:
   host whose declaration source keeps no history — holds it to nothing *known*, so its absences stay in
   `absentFieldCounts` as they always were. A repeated section's table never counts here: its documents name the
   parent's declaration, not the section's.
-- **`undeclaredFields`** — the other direction (*since 0.43.0*): fields the documents carry and no declared column reads, the most
+- **`undeclaredFields`** — the other direction (*Since 0.43.0*): fields the documents carry and no declared column reads, the most
   carried first, each with how many records carry it and one document to look at. A field renamed at the sender shows in both
   lists — the old name in `absentFieldCounts`, the new one here — and a field newly added at the sender shows here alone. The
   value is kept in the raw document; to project it, declare a field with that `sourceKey` and run again. A member of an object some column
@@ -1036,7 +1101,8 @@ in that state projects nothing ([`notProjectedReason`](#projecting) says why).
 | 400 | `/problems/invalid-declaration` | A declaration named no table, a reserved `fb_` table or field, carried no fields, or declared one twice |
 | 400 | `/problems/schema-proposal-invalid` | Schema intelligence is installed and the model responded, but the proposal was not valid JSON, not the requested shape, or named a property never observed in the sampled documents |
 | 401 | `/problems/access-key-required` | The host requires an access key and the request presented none, or not one of its keys |
-| 404 | `/problems/no-such-document` | No document has that id |
+| 403 | `/problems/erasure-not-allowed` | *Since 0.43.0.* Erasing was asked for without a key configured under `Formbase:Access:EraseKeys` |
+| 404 | `/problems/no-such-document` | No document has that id, or an erasure named nothing that has content |
 | 404 | `/problems/no-declaration` | The form type has no declaration |
 | 404 | `/problems/no-such-declaration` | The form type never had a declaration with that sequence |
 | 404 | `/problems/unknown-namespace` | The request named a namespace this host does not serve |
@@ -1048,6 +1114,7 @@ in that state projects nothing ([`notProjectedReason`](#projecting) says why).
 | 409 | `/problems/table-name-in-use` | Another form type already projects into the table the declaration names |
 | 404 | `/problems/not-a-section` | Rows were read of a form type that is not a repeated section of another |
 | 409 | `/problems/form-type-is-a-section` | A document or retirement was sent under a form type that is a repeated section of another; send the row inside the parent document's section array |
+| 410 | `/problems/document-erased` | *Since 0.43.0.* The document stored under the idempotency key was erased; nothing is stored under it again |
 | 422 | `/problems/idempotency-key-reused` | The idempotency key already identifies another request: a document of another form type, or with a different body |
 | 501 | `/problems/declaration-history-unsupported` | The host's declaration source does not keep the declarations a form type has had |
 | 503 | `/problems/namespace-unverified` | The host could not confirm that its store holds the namespace it serves: the store was unreachable, or holds another namespace |

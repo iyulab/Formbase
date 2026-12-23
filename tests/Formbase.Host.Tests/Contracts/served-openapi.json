@@ -16,7 +16,7 @@
           "DocumentEndpoints"
         ],
         "summary": "Accepts a document into the raw store",
-        "description": "The document is stored verbatim; no declaration is required. An object naming a property twice is refused with 400. A form type that is a repeated section of another accepts no documents of its own and is refused with 409: its rows are sent inside the parent document. Send an Idempotency-Key header to make re-submission safe: the same key with the same request returns the same document without appending a second copy. A key already used for another request (another form type, record key, or body) is refused with 422. Name a \u0060recordKey\u0060 to make the document a correction of that record: the projection shows only the record\u0027s latest document. Without one, the document is a record of its own.",
+        "description": "The document is stored verbatim; no declaration is required. An object naming a property twice is refused with 400. A form type that is a repeated section of another accepts no documents of its own and is refused with 409: its rows are sent inside the parent document. Send an Idempotency-Key header to make re-submission safe: the same key with the same request returns the same document without appending a second copy. A key already used for another request (another form type, record key, or body) is refused with 422, and one whose document was erased with 410. Name a \u0060recordKey\u0060 to make the document a correction of that record: the projection shows only the record\u0027s latest document. Without one, the document is a record of its own.",
         "operationId": "AcceptDocument",
         "parameters": [
           {
@@ -73,6 +73,16 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Gone",
             "content": {
               "application/problem\u002Bjson": {
                 "schema": {
@@ -155,6 +165,86 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/formtypes/{type}/erasures": {
+      "post": {
+        "tags": [
+          "DocumentEndpoints"
+        ],
+        "summary": "Erases the content of a document or of a record",
+        "description": "Takes the content of one document (\u0060documentId\u0060), or of every document of one record (\u0060recordKey\u0060), out of the raw store and then out of the projected tables. It cannot be undone, and only a key configured under \u0060Formbase:Access:EraseKeys\u0060 may ask for it: a host without one refuses everybody with 403. The documents keep their place in the stream \u2014 id, watermark, record key, time \u2014 and read back with a null \u0060body\u0060 and \u0060erased\u0060, which gives the time and the \u0060reason\u0060. The reason is kept: do not repeat in it what is being erased. A record whose latest document is erased leaves the projection, and its earlier version does not come back. \u0060projectionCleared: false\u0060 means the raw content is gone and a table may still answer it: send the request again, which is always safe. \u0060notReached\u0060 names where the content may still be. To take a record out and keep its history, retire it instead.",
+        "operationId": "EraseContent",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Formbase-Namespace",
+            "in": "header",
+            "description": "Which namespace the request is addressed to. Omit it to address the host\u0027s own; naming one this host does not serve is refused rather than answered from the one it does.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ErasureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem\u002Bjson": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
             "content": {
               "application/problem\u002Bjson": {
                 "schema": {
@@ -1493,6 +1583,114 @@
           }
         }
       },
+      "ErasedDocumentResponse": {
+        "required": [
+          "documentId",
+          "watermark",
+          "recordKey",
+          "erased"
+        ],
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "watermark": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "recordKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "erased": {
+            "$ref": "#/components/schemas/ErasedResponse"
+          }
+        }
+      },
+      "ErasedResponse": {
+        "required": [
+          "at",
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ErasureRequest": {
+        "required": [
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "recordKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "documentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "ErasureResponse": {
+        "required": [
+          "formType",
+          "documents",
+          "projectionCleared",
+          "unclearedTables",
+          "notReached"
+        ],
+        "type": "object",
+        "properties": {
+          "formType": {
+            "type": "string"
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErasedDocumentResponse"
+            }
+          },
+          "projectionCleared": {
+            "type": "boolean"
+          },
+          "unclearedTables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notReached": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "JsonElement": {},
       "LastRunResponse": {
         "required": [
@@ -1953,6 +2151,16 @@
               "null",
               "string"
             ]
+          },
+          "erased": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ErasedResponse"
+              }
+            ]
           }
         }
       },
@@ -2219,6 +2427,16 @@
               "string"
             ],
             "format": "int32"
+          },
+          "erased": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ErasedResponse"
+              }
+            ]
           }
         }
       },

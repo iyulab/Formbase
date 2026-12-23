@@ -698,6 +698,9 @@ public class ProjectorTests
     /// </summary>
     private sealed class StreamsPastCapturedHead(IRawStore inner, Watermark capturedHead) : IRawStore
     {
+        public Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+            => inner.EraseAsync(type, target, reason, cancellationToken);
+
         public IAsyncEnumerable<StoredDocument> StreamAsync(FormTypeRef type, Watermark after, CancellationToken cancellationToken = default)
             => inner.StreamAsync(type, after, cancellationToken);
 

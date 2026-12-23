@@ -5,7 +5,8 @@ namespace Formbase.Core.Ports;
 /// <summary>
 /// The source of truth. Append-only store of documents, owned by formbase. Depends on nothing
 /// else in the engine. A correction is a new append, never an update — it names the record it
-/// corrects with a <see cref="RecordKey"/>, and a retirement is an append too.
+/// corrects with a <see cref="RecordKey"/>, and a retirement is an append too. One operation is not an append:
+/// <see cref="EraseAsync"/> takes a document's content out, and leaves its place in the stream.
 /// </summary>
 public interface IRawStore
 {
@@ -53,6 +54,20 @@ public interface IRawStore
     /// </para>
     /// </summary>
     Task<IReadOnlyList<StoredDocument>> AppendManyAsync(FormTypeRef type, IReadOnlyList<RawAppend> appends, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Erases the content of the documents of <paramref name="type"/> that <paramref name="target"/> covers, and records
+    /// <paramref name="reason"/>. Each keeps its id, watermark, record key, append time and declaration, and reads back with no
+    /// body and its <see cref="StoredDocument.Erasure"/>; the head does not move. A document already erased keeps the reason and
+    /// time it has, and a retirement has no content to erase. Returns every covered document that is now erased, in watermark
+    /// order — empty when there is none. All of them are erased when this returns, and none when it throws.
+    /// <para>
+    /// A store afterwards returns the erased document for its id, as for any id it holds, so nothing is stored under
+    /// it again; a batch carrying the id is refused with <see cref="Errors.DocumentErasedException"/>.
+    /// What the database keeps of its own accord — its log, pages it has not reused, backups — is outside this.
+    /// </para>
+    /// </summary>
+    Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default);
 
     /// <summary>Fetches a single document by id — the "show me this document" path. Null if absent.</summary>
     Task<StoredDocument?> GetAsync(DocumentId id, CancellationToken cancellationToken = default);

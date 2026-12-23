@@ -20,7 +20,7 @@ public sealed record AcceptedDocumentResponse(Guid DocumentId, string FormType, 
 /// <param name="FormType">The form type the document was accepted under.</param>
 /// <param name="Watermark">Position in the form type's append-only stream.</param>
 /// <param name="AppendedAt">When the document entered the raw store.</param>
-/// <param name="Body">The document content, verbatim — null for a retirement.</param>
+/// <param name="Body">The document content, verbatim — null for a retirement, and for a document whose content was erased.</param>
 /// <param name="RecordKey">The record the document belongs to, or null for a record of its own.</param>
 /// <param name="Retired">
 /// Whether this document retires <paramref name="RecordKey"/> rather than carrying content. Stated rather
@@ -33,6 +33,7 @@ public sealed record AcceptedDocumentResponse(Guid DocumentId, string FormType, 
 /// declaration was in force, null when it is not known — the document was stored before the store kept this,
 /// or it is a retirement. Stamped once at intake, so a declaration written later does not change it.
 /// </param>
+/// <param name="Erased">When and why the content was erased, or null for a document that still holds it. An erased document is not a retirement: <paramref name="Retired"/> stays false.</param>
 public sealed record StoredDocumentResponse(
     Guid DocumentId,
     string FormType,
@@ -41,7 +42,39 @@ public sealed record StoredDocumentResponse(
     JsonElement? Body,
     string? RecordKey,
     bool Retired,
-    int? DeclarationSeq = null);
+    int? DeclarationSeq = null,
+    ErasedResponse? Erased = null);
+
+/// <summary>That a document's content was erased.</summary>
+/// <param name="At">When.</param>
+/// <param name="Reason">Why, as whoever erased it gave it.</param>
+public sealed record ErasedResponse(DateTimeOffset At, string Reason);
+
+/// <summary>Asks for the content of one document, or of every document of one record, to be erased. Exactly one of the two is named.</summary>
+/// <param name="Reason">Why, in one line of at most 200 characters. It is kept and read back with the document: do not repeat in it what is being erased.</param>
+/// <param name="RecordKey">The record, every document of which loses its content.</param>
+/// <param name="DocumentId">The one document that loses its content.</param>
+public sealed record ErasureRequest(string Reason, string? RecordKey = null, Guid? DocumentId = null);
+
+/// <summary>What an erasure did, and what it could not reach.</summary>
+/// <param name="FormType">The form type the documents were accepted under.</param>
+/// <param name="Documents">The documents that hold no content now, oldest first — those erased by an earlier request included, with their first reason.</param>
+/// <param name="ProjectionCleared">Whether every projected table was seen without the content. False: the raw content is erased and a table may still answer it — send the request again.</param>
+/// <param name="UnclearedTables">The tables that may still hold it, when they are known.</param>
+/// <param name="NotReached">Where the content may still be that this host cannot erase it from.</param>
+public sealed record ErasureResponse(
+    string FormType,
+    IReadOnlyList<ErasedDocumentResponse> Documents,
+    bool ProjectionCleared,
+    IReadOnlyList<string> UnclearedTables,
+    IReadOnlyList<string> NotReached);
+
+/// <summary>One document whose content is gone.</summary>
+/// <param name="DocumentId">Identity of the document, which keeps its place in the stream.</param>
+/// <param name="Watermark">That place.</param>
+/// <param name="RecordKey">The record it belongs to, or null.</param>
+/// <param name="Erased">When and why.</param>
+public sealed record ErasedDocumentResponse(Guid DocumentId, long Watermark, string? RecordKey, ErasedResponse Erased);
 
 /// <summary>
 /// A page of a form type's raw stream. Each document has the shape a single read returns, so a
@@ -70,9 +103,10 @@ public sealed record SectionRowResponse(int Position, string Name, string Record
 /// <param name="Watermark">Position in the parent's append-only stream.</param>
 /// <param name="RecordKey">The record the parent document belongs to, or null for a record of its own.</param>
 /// <param name="Retired">Whether the parent document retires <paramref name="RecordKey"/>; it holds no rows.</param>
+/// <param name="Erased">When and why the parent document's content was erased, or null; an erased document holds no rows.</param>
 /// <param name="Rows">The rows the document holds, in array order; empty when it holds none or its section cannot be read.</param>
 /// <param name="Refusal">Why the document's section cannot be read (an item that is not a row, a section that is not an array), or null — the section projection skips such a document, so its rows are read nowhere.</param>
-public sealed record SectionDocumentResponse(Guid DocumentId, long Watermark, string? RecordKey, bool Retired, IReadOnlyList<SectionRowResponse> Rows, string? Refusal);
+public sealed record SectionDocumentResponse(Guid DocumentId, long Watermark, string? RecordKey, bool Retired, IReadOnlyList<SectionRowResponse> Rows, string? Refusal, ErasedResponse? Erased = null);
 
 /// <summary>
 /// A page of a repeated section's rows, read from its parent's raw stream: each parent document with the rows it holds. The

@@ -81,6 +81,34 @@ public sealed class InMemoryRawStore : IRawStore
         }
     }
 
+    public Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        lock (_gate)
+        {
+            var erasure = new DocumentErasure(_clock.GetUtcNow(), reason);
+            var erased = new List<StoredDocument>();
+            for (var i = 0; i < _log.Count; i++)
+            {
+                if (_log[i].Type != type || _log[i].IsRetirement || !target.Covers(_log[i]))
+                {
+                    continue;
+                }
+
+                if (_log[i].Erasure is null)
+                {
+                    _log[i] = _log[i] with { Body = null, Erasure = erasure };
+                    _byId[_log[i].Id] = _log[i];
+                }
+
+                erased.Add(_log[i]);
+            }
+
+            return Task.FromResult<IReadOnlyList<StoredDocument>>(erased);
+        }
+    }
+
     public Task<StoredDocument?> GetAsync(DocumentId id, CancellationToken cancellationToken = default)
     {
         lock (_gate)

@@ -99,6 +99,9 @@ public class RawStreamReadTests
     /// </summary>
     private sealed class AppendsBetweenHeadAndStream(InMemoryRawStore inner) : IRawStore
     {
+        public Task<IReadOnlyList<StoredDocument>> EraseAsync(FormTypeRef type, ErasureTarget target, string reason, CancellationToken cancellationToken = default)
+            => inner.EraseAsync(type, target, reason, cancellationToken);
+
         private bool _headRead;
         private bool _appended;
 

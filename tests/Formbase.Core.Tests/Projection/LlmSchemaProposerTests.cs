@@ -166,6 +166,27 @@ public class LlmSchemaProposerTests
         model.Calls.Should().Be(2, "a new document may bring a field the earlier proposal never saw");
     }
 
+    /// <summary>The documents shown are held between questions; one erased meanwhile must not reach the model with the next.</summary>
+    [Fact]
+    public async Task An_erased_document_is_not_shown_to_the_model_again()
+    {
+        var raw = new InMemoryRawStore();
+        var intake = new IntakeService(raw, new InMemoryFieldHintSource());
+        var erased = await intake.AcceptAsync(Qc, DocumentBody.Parse("""{"lot":"SECRET-1"}"""), cancellationToken: TestContext.Current.CancellationToken);
+        await intake.AcceptAsync(Qc, DocumentBody.Parse("""{"lot":"L-2"}"""), cancellationToken: TestContext.Current.CancellationToken);
+        var model = new ScriptedChatClient("""{"type":"object","properties":{"lot":{"type":"string"}},"required":[]}""");
+        var proposer = new LlmSchemaProposer(raw, model);
+        await proposer.ProposeAsync(Qc, TestContext.Current.CancellationToken);
+        string.Concat(model.LastMessages.Select(m => m.Text)).Should().Contain("SECRET-1");
+
+        await raw.EraseAsync(Qc, ErasureTarget.Of(erased), "asked to", TestContext.Current.CancellationToken);
+        await intake.AcceptAsync(Qc, DocumentBody.Parse("""{"lot":"L-3","qty":3}"""), cancellationToken: TestContext.Current.CancellationToken);
+        await proposer.ProposeAsync(Qc, TestContext.Current.CancellationToken);
+
+        model.Calls.Should().Be(2);
+        string.Concat(model.LastMessages.Select(m => m.Text)).Should().Contain("L-3").And.Contain("L-2").And.NotContain("SECRET-1");
+    }
+
     [Fact]
     public async Task A_failed_proposal_is_not_remembered()
     {
