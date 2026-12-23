@@ -39,7 +39,9 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        _postgres = new PostgreSqlBuilder(Image).Build();
+        // The cluster lives in memory: nothing in it outlasts the run, and a container host's full disk does not fail it. Under a
+        // directory of its own, since where the image keeps its data moves between major versions.
+        _postgres = new PostgreSqlBuilder(Image).WithEnvironment("PGDATA", "/pgdata/data").WithTmpfsMount("/pgdata").Build();
         await _postgres.StartAsync();
         DataSource = NpgsqlDataSource.Create(_postgres.GetConnectionString());
     }

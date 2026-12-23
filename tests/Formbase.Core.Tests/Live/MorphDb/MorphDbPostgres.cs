@@ -31,6 +31,9 @@ internal static class MorphDbPostgres
 
     public static PostgreSqlContainer Build(INetwork network) =>
         new PostgreSqlBuilder("postgres:19-alpine")
+            // In memory, as PostgresFixture keeps its cluster and for the same reasons.
+            .WithEnvironment("PGDATA", "/pgdata/data")
+            .WithTmpfsMount("/pgdata")
             .WithNetwork(network)
             .WithNetworkAliases(Alias)
             .WithDatabase("morphdb")
