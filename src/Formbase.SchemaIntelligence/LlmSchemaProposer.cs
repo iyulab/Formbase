@@ -21,9 +21,9 @@ namespace Formbase.SchemaIntelligence;
 public sealed class LlmSchemaProposer : ISchemaProposer
 {
     /// <summary>
-    /// Upper bound on how many documents are shown to the model. Bounds the prompt; a form type's
-    /// early documents are taken as representative. Deliberately not configurable until real usage
-    /// shows the need.
+    /// Upper bound on how many documents are shown to the model. Bounds the prompt: the earliest documents, and in
+    /// place of the ones that add nothing, each later document that brought a key none of them holds. Deliberately
+    /// not configurable until real usage shows the need.
     /// </summary>
     public const int SampleLimit = 20;
 
@@ -54,18 +54,96 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         _declared = declared;
     }
 
-    /// <summary>What was last proposed for one form type, and the head of its stream when it was.</summary>
+    /// <summary>What one form type's stream has shown so far, and what the model last said of it.</summary>
     private sealed class Memo
     {
         public SemaphoreSlim Gate { get; } = new(1, 1);
 
+        public Observation Seen { get; set; } = new();
+
         public bool Has { get; set; }
 
-        public Watermark Head { get; set; }
+        /// <summary>The documents the answer was given for, by their place in the stream.</summary>
+        public IReadOnlyList<Watermark> Shown { get; set; } = [];
 
         public Claims Claimed { get; set; } = Claims.None;
 
-        public TableSchema? Schema { get; set; }
+        public IReadOnlyList<ColumnDef> Columns { get; set; } = [];
+    }
+
+    /// <summary>
+    /// A form type's documents as far as they were read: which are shown to the model, the order keys first came in, and how
+    /// many documents answered each key. Read once and brought forward, so a read of the shape costs only what was appended since.
+    /// </summary>
+    private sealed class Observation
+    {
+        private readonly List<(Watermark At, JsonElement Root)> _samples = new(SampleLimit);
+        private readonly List<string> _keys = [];
+        private readonly Dictionary<string, int> _answered = new(StringComparer.Ordinal);
+        private int _objects;
+
+        public Watermark ReadTo { get; private set; } = Watermark.Zero;
+
+        public IReadOnlyList<Watermark> Shown => [.. _samples.Select(s => s.At)];
+
+        public IReadOnlyList<JsonElement> Samples => [.. _samples.Select(s => s.Root)];
+
+        /// <summary>
+        /// The keys of the documents shown, in the order the stream first held them: column order must be deterministic from the
+        /// raw stream, never from the model's output order — a reordered but otherwise identical proposal would change the
+        /// schema fingerprint and trigger a spurious stale rebuild.
+        /// </summary>
+        public IReadOnlyList<string> ShownKeys => [.. _keys.Where(k => _samples.Any(s => s.Root.TryGetProperty(k, out _)))];
+
+        /// <summary>Whether every document with fields answered <paramref name="key"/> with something other than null.</summary>
+        public bool AlwaysAnswered(string key) => _answered.GetValueOrDefault(key) == _objects;
+
+        public void Read(StoredDocument document)
+        {
+            ReadTo = document.Watermark;
+
+            // A retirement carries no fields to observe. A superseded document still does: this observes the shapes the form
+            // type has held, not only its current records, so it reads the stream as it comes rather than folding it. And only
+            // an object has fields: a body of any other shape neither shows the model a structure nor earns a place among the
+            // samples — and it is not sent to the model for nothing.
+            if (document.Body is not { } body || body.Root is not { ValueKind: JsonValueKind.Object } root)
+            {
+                return;
+            }
+
+            _objects++;
+            var answered = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in root.EnumerateObject())
+            {
+                if (_answered.TryAdd(property.Name, 0))
+                {
+                    _keys.Add(property.Name);
+                }
+
+                if (property.Value.ValueKind != JsonValueKind.Null && answered.Add(property.Name))
+                {
+                    _answered[property.Name]++;
+                }
+            }
+
+            if (_samples.Count < SampleLimit)
+            {
+                _samples.Add((document.Watermark, root));
+            }
+            else if (root.EnumerateObject().Any(p => !Shows(p.Name, except: -1))
+                && Enumerable.Range(0, SampleLimit).Reverse().FirstOrDefault(i => AddsNothing(i, root), -1) is >= 0 and var spare)
+            {
+                _samples.RemoveAt(spare);
+                _samples.Add((document.Watermark, root));
+            }
+        }
+
+        private bool Shows(string key, int except) =>
+            _samples.Where((_, i) => i != except).Any(s => s.Root.TryGetProperty(key, out _));
+
+        /// <summary>Whether every key of the sample at <paramref name="index"/> is still shown once <paramref name="arriving"/> stands in its place.</summary>
+        private bool AddsNothing(int index, JsonElement arriving) =>
+            _samples[index].Root.EnumerateObject().All(p => arriving.TryGetProperty(p.Name, out _) || Shows(p.Name, except: index));
     }
 
     private readonly ConcurrentDictionary<FormTypeRef, Memo> _memos = new();
@@ -104,15 +182,13 @@ public sealed class LlmSchemaProposer : ISchemaProposer
     /// <remarks>
     /// Every read of a form type asks its proposer for the shape, so a proposer that asks the model each time puts a model call under every
     /// read — its latency, its outage, and the wobble of its answer in <c>required</c>, which changes the shape's fingerprint and
-    /// reads as a stale projection. What is proposed is a function of the documents observed and of what a declaration beside it
-    /// holds, so until another document is appended (the stream's head moves) or the declaration takes or releases a name, the
-    /// last answer stands. A failure is not an answer and is not kept. The memory is the instance's: a
-    /// restart asks again, which is the same as a document having arrived.
+    /// reads as a stale projection. What the model says is a function of what it is shown: the sampled documents and the names a
+    /// declaration beside it holds. Until one of those changes, its last answer stands, however many more documents are appended. What
+    /// the documents themselves settle is not left to it: a column is required only while every document answers it, sampled or not. A
+    /// failure is not an answer and is not kept. The memory is the instance's: a restart reads the stream and asks again.
     /// </remarks>
     public async Task<TableSchema?> ProposeAsync(FormTypeRef type, CancellationToken cancellationToken = default)
     {
-        // Read before sampling: a document appended in between is in the sample but not in the key, so the next call sees a newer head
-        // and asks again — never the reverse.
         var head = await _rawStore.HeadAsync(type, cancellationToken).ConfigureAwait(false);
         var claimed = _declared is null
             ? Claims.None
@@ -122,17 +198,33 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         await memo.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (memo.Has && memo.Head == head && memo.Claimed.SameAs(claimed))
+            if (head > memo.Seen.ReadTo)
             {
-                return memo.Schema;
+                await foreach (var document in _rawStore.StreamAsync(type, memo.Seen.ReadTo, cancellationToken).ConfigureAwait(false))
+                {
+                    memo.Seen.Read(document);
+                }
             }
 
-            var schema = await ProposeFromDocumentsAsync(type, claimed, cancellationToken).ConfigureAwait(false);
-            memo.Schema = schema;
-            memo.Head = head;
-            memo.Claimed = claimed;
-            memo.Has = true;
-            return schema;
+            var keys = memo.Seen.ShownKeys;
+            if (keys.Count == 0)
+            {
+                // Nothing to observe — no documents, or none with object bodies. Cannot propose.
+                return null;
+            }
+
+            var shown = memo.Seen.Shown;
+            if (!memo.Has || !memo.Shown.SequenceEqual(shown) || !memo.Claimed.SameAs(claimed))
+            {
+                memo.Columns = await AskAsync(type, memo.Seen.Samples, keys, claimed, cancellationToken).ConfigureAwait(false);
+                memo.Shown = shown;
+                memo.Claimed = claimed;
+                memo.Has = true;
+            }
+
+            return memo.Columns.Count == 0
+                ? null
+                : new TableSchema(type.Value, [.. memo.Columns.Select(c => c with { Nullable = c.Nullable || !memo.Seen.AlwaysAnswered(c.Name) })]);
         }
         finally
         {
@@ -140,54 +232,9 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         }
     }
 
-    private async Task<TableSchema?> ProposeFromDocumentsAsync(FormTypeRef type, Claims claimed, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ColumnDef>> AskAsync(
+        FormTypeRef type, IReadOnlyList<JsonElement> samples, IReadOnlyList<string> keys, Claims claimed, CancellationToken cancellationToken)
     {
-        var samples = new List<JsonElement>(SampleLimit);
-        // First-seen order: column order must be deterministic from the raw stream, never from the
-        // model's output order — a reordered but otherwise identical proposal would change the schema
-        // fingerprint and trigger a spurious stale rebuild.
-        var observedFields = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        await foreach (var document in _rawStore.StreamAsync(type, Watermark.Zero, cancellationToken).ConfigureAwait(false))
-        {
-            // A retirement carries no fields to observe. A superseded document still does: this samples
-            // the shapes the form type has held, not only its current records, so it reads the stream as
-            // it comes rather than folding it (which would need the whole stream before the first sample).
-            if (document.Body is not { } body)
-            {
-                continue;
-            }
-
-            // Only an object has fields to observe. A body of any other shape neither shows the model a structure nor
-            // earns a place among the samples — and it is not sent to the model for nothing.
-            var root = body.Root;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                continue;
-            }
-
-            samples.Add(root);
-            foreach (var property in root.EnumerateObject())
-            {
-                if (seen.Add(property.Name))
-                {
-                    observedFields.Add(property.Name);
-                }
-            }
-
-            if (samples.Count >= SampleLimit)
-            {
-                break;
-            }
-        }
-
-        if (observedFields.Count == 0)
-        {
-            // Nothing to observe — no documents, or none with object bodies. Cannot propose.
-            return null;
-        }
-
         ChatResponse response;
         try
         {
@@ -207,8 +254,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
             throw new SchemaProposerUnavailableException(type, ex);
         }
 
-        var columns = ParseProposal(response.Text, observedFields, claimed);
-        return columns.Count > 0 ? new TableSchema(type.Value, columns) : null;
+        return ParseProposal(response.Text, keys, claimed);
     }
 
     private const string SystemPrompt =
@@ -235,7 +281,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
-    private static string BuildUserPrompt(FormTypeRef type, List<JsonElement> samples)
+    private static string BuildUserPrompt(FormTypeRef type, IReadOnlyList<JsonElement> samples)
     {
         var prompt = new StringBuilder()
             .Append("Form type: ").Append(type.Value).Append('\n')
@@ -248,7 +294,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
         return prompt.ToString();
     }
 
-    private static List<ColumnDef> ParseProposal(string text, List<string> observedFields, Claims claimed)
+    private static List<ColumnDef> ParseProposal(string text, IReadOnlyList<string> observedFields, Claims claimed)
     {
         JsonDocument proposal;
         try
@@ -332,7 +378,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
             }
 
             // Column order follows first observation in the samples, not the model's output order —
-            // see the observed-fields note in ProposeAsync.
+            // see Observation.ShownKeys.
             return [.. observedFields.Where(proposed.ContainsKey).Select(name => proposed[name])];
         }
     }

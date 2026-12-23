@@ -307,6 +307,61 @@ public class LlmSchemaProposerTests
         prompt.Should().NotContain($"L-{LlmSchemaProposer.SampleLimit + 1}",
             "documents past the sample bound must not reach the prompt");
     }
+
+    /// <summary>
+    /// A form grows: a field nobody filled in the first documents must be shown to the model once a document brings it, or it is
+    /// never proposed however many documents hold it.
+    /// </summary>
+    [Fact]
+    public async Task A_field_that_first_appears_past_the_sample_bound_is_shown_and_proposed()
+    {
+        var early = Enumerable.Range(1, LlmSchemaProposer.SampleLimit + 5).Select(i => $$"""{"lot":"L-{{i}}"}""");
+        var raw = await RawWith([.. early, """{"lot":"L-LATE","moisture":1.5}"""]);
+        var client = new ScriptedChatClient(
+            """{"type":"object","properties":{"lot":{"type":"string"},"moisture":{"type":"number"}},"required":["lot","moisture"]}""");
+
+        var schema = await new LlmSchemaProposer(raw, client).ProposeAsync(Qc, TestContext.Current.CancellationToken);
+
+        schema!.Columns.Select(c => (c.Name, c.Nullable)).Should().Equal(("lot", false), ("moisture", true));
+        var prompt = client.LastMessages.Should().ContainSingle(m => m.Role == ChatRole.User).Subject.Text;
+        prompt.Should().Contain("L-LATE").And.Contain($"Sample documents ({LlmSchemaProposer.SampleLimit})");
+        prompt.Should().Contain("L-1\"").And.NotContain($"L-{LlmSchemaProposer.SampleLimit}\"", "the latest sample that adds no key gives up its place");
+    }
+
+    /// <summary>A sample that alone shows a key keeps its place, whatever arrives.</summary>
+    [Fact]
+    public async Task A_sample_that_alone_shows_a_key_is_not_displaced()
+    {
+        var each = Enumerable.Range(1, LlmSchemaProposer.SampleLimit).Select(i => $$"""{"f{{i}}":1}""");
+        var raw = await RawWith([.. each, """{"late":1}"""]);
+        var client = new ScriptedChatClient("""{"type":"object","properties":{"f1":{"type":"integer"}},"required":[]}""");
+
+        await new LlmSchemaProposer(raw, client).ProposeAsync(Qc, TestContext.Current.CancellationToken);
+
+        var prompt = client.LastMessages.Should().ContainSingle(m => m.Role == ChatRole.User).Subject.Text;
+        prompt.Should().Contain($"\"f{LlmSchemaProposer.SampleLimit}\"").And.NotContain("late");
+    }
+
+    /// <summary>Past the bound a document with nothing new changes nothing the model is shown, so it is not asked — and only the new document is read.</summary>
+    [Fact]
+    public async Task A_document_that_shows_the_model_nothing_new_does_not_ask_it_again()
+    {
+        var raw = await RawWith([.. Enumerable.Range(1, LlmSchemaProposer.SampleLimit).Select(i => $$"""{"lot":"L-{{i}}"}""")]);
+        var intake = new IntakeService(raw, new InMemoryFieldHintSource());
+        var client = new ScriptedChatClient("""{"type":"object","properties":{"lot":{"type":"string"}},"required":["lot"]}""");
+        var proposer = new LlmSchemaProposer(raw, client);
+        var before = await proposer.ProposeAsync(Qc, TestContext.Current.CancellationToken);
+
+        await intake.AcceptAsync(Qc, DocumentBody.Parse("""{"lot":"L-MORE"}"""), cancellationToken: TestContext.Current.CancellationToken);
+        var same = await proposer.ProposeAsync(Qc, TestContext.Current.CancellationToken);
+        await intake.AcceptAsync(Qc, DocumentBody.Parse("""{"lot":null}"""), cancellationToken: TestContext.Current.CancellationToken);
+        var loosened = await proposer.ProposeAsync(Qc, TestContext.Current.CancellationToken);
+
+        client.Calls.Should().Be(1);
+        same.Should().BeEquivalentTo(before);
+        before!.Columns.Single().Nullable.Should().BeFalse();
+        loosened!.Columns.Single().Nullable.Should().BeTrue("a document answers the field with null, sampled or not");
+    }
 }
 
 /// <summary>

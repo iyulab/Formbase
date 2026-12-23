@@ -111,7 +111,8 @@ old one is removed. A key shorter than 32 characters is refused at startup as a 
   only.
 - **Documents leave the host only through the optional model.** When a model endpoint is configured and a form type
   has fields nobody declared, projecting that form type sends up to 20 of its stored documents, in full, to that
-  endpoint to infer the missing structure. With no model configured nothing is sent anywhere. Choose the endpoint as
+  endpoint to infer the missing structure: the earliest ones, and a later one that brings a field none of those has, in
+  place of one that adds nothing. Superseded documents are among them, since the stream is the history. With no model configured nothing is sent anywhere. Choose the endpoint as
   you would choose where the documents themselves may be stored.
 
 ---
@@ -253,8 +254,9 @@ DELETE /formtypes/orders/records?recordKey=order-1041
 { "documentId": "3a4b5c6d-7e8f-4a1b-9c2d-e3f4a5b6c7d8", "formType": "orders", "recordKey": "order-1041" }
 ```
 
-A retirement is an append too — a document with no body — so the record's history stays readable
-and the projection stops showing it. Sending a document under the key again brings the record back.
+**Retiring is not erasing.** A retirement is an append too — a document with no body — so the record's history stays
+readable and the projection stops showing it. No request removes the content of a stored document: what must not be
+kept has to be taken out before it is sent. Sending a document under the key again brings the record back.
 Nothing checks that the key was ever used; retiring an unknown key appends a retirement and changes
 no row. `Idempotency-Key` works here as it does for intake.
 

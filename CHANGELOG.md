@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `Formbase.SchemaIntelligence` showed the model the 20 earliest documents of a form type and nothing else, so a field
+  that first appeared in a later document was never proposed, however many documents held it. A later document that brings
+  a field none of the shown ones has now takes the place of one that adds nothing. (Twenty documents that each alone show
+  some field leave no place; a field past them is still not proposed — declare it.)
+- The model was asked again whenever a document was appended, even when it would be shown exactly the same documents, and
+  an answer that wavered then read as a stale projection. It is asked again only when what it is shown changes.
+- A column the model called required stays required only while every document answers it, not only the shown ones; a later
+  document without the field was skipped by the projection.
+
+### Documentation
+
+- `docs/API.md` says that retiring a record does not erase it, and which documents a configured model is sent.
+
 ## 0.42.1
 
 A fix release for 0.42.0: a form type projected into a table that held another stream's rows answered them as its own, or

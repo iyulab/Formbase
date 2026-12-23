@@ -134,8 +134,10 @@ refused the same way; a MorphDB it cannot reach is an outage it starts through.
 **Schema intelligence is an extension.** Supply a model endpoint, key and name and the engine infers
 structure for fields nobody declared; supply none and every other capability is unchanged — the host
 starts without model credentials, always. A declaration is not up for proposal: what the model says about a declared
-column's name or the key it reads is left out before its answer is checked. The model is asked once per change of a form type's documents, not on every read: the shape it
-proposed stands until another document is appended or the declaration takes or releases a name (a restart asks again), and a model that cannot be reached is not remembered as an answer.
+column's name or the key it reads is left out before its answer is checked. The model is not asked on every read: the shape it
+proposed stands until what it is shown changes — up to 20 documents, the earliest and any later one that brings a field none of them has — or the
+declaration takes or releases a name (a restart asks again). A model that cannot be reached is not remembered as an answer. A proposed column is
+required only while every document answers it, shown to the model or not.
 
 ```bash
 Formbase__Llm__Endpoint=https://api.openai.com Formbase__Llm__ApiKey=… Formbase__Llm__Model=gpt-4o-mini dotnet run --project src/Formbase.Host
