@@ -226,6 +226,79 @@ public class ProjectorTests
         result.NotYetDeclaredFieldCounts.Should().BeEmpty();
     }
 
+    // --- what the documents carry and no column reads ---
+
+    [Fact]
+    public async Task A_field_the_documents_carry_and_no_column_reads_is_named_with_how_many_carry_it()
+    {
+        var h = new Harness();
+        h.DeclareQcHints();
+        await h.Accept("""{"lot":"L-1","qty":1}""");
+        await h.Accept("""{"lot":"L-2","quantity":2}""");                 // renamed at the sender
+        await h.Accept("""{"lot":"L-3","quantity":null,"note":"new"}""");  // an explicit null is carried
+        await h.Accept("""{"quantity":4}""");                              // not projected: lot is required
+
+        var result = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+
+        result.Inserted.Should().Be(3);
+        result.AbsentFieldCounts.Should().Equal(new Dictionary<string, int> { ["qty"] = 2 });
+        result.UndeclaredFields.Select(f => (f.SourceKey, f.Count)).Should().Equal(("quantity", 3), ("note", 1));
+        result.UndeclaredFieldsTruncated.Should().BeFalse();
+        var documents = await h.Raw.StreamAsync(Qc, Watermark.Zero, TestContext.Current.CancellationToken).ToListAsync(TestContext.Current.CancellationToken);
+        result.UndeclaredFields.Select(f => f.DocumentId).Should().Equal(documents[1].Id, documents[2].Id);
+    }
+
+    /// <summary>Its superseded versions are not the record's: only the document that stands for it is read, by a rebuild and by a run bringing the table forward.</summary>
+    [Fact]
+    public async Task A_run_bringing_the_table_forward_names_what_the_new_documents_carry()
+    {
+        var h = new Harness();
+        h.DeclareQcHints();
+        await h.Accept("""{"lot":"L-1","old":1}""");
+        (await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken)).UndeclaredFields.Should().ContainSingle(f => f.SourceKey == "old");
+        await h.Accept("""{"lot":"L-2","new":1}""");
+
+        var result = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+
+        result.Mode.Should().Be(ProjectionMode.Incremental);
+        result.UndeclaredFields.Should().ContainSingle().Which.SourceKey.Should().Be("new");
+    }
+
+    /// <summary>The name given is a source key: declared as one, it reads the field, and the field is no longer named.</summary>
+    [Fact]
+    public async Task What_is_named_can_be_declared_as_it_is_written()
+    {
+        var h = new Harness();
+        FieldHint[] fields = [Lot, new FieldHint("city", ColumnType.Text, SourceKey: "/customer/city"), new FieldHint("tags", ColumnType.Jsonb), new FieldHint("first", ColumnType.Text, SourceKey: "/marks/0")];
+        h.Hints.Declare(QcHints(fields));
+        await h.Accept("""{"lot":"L-1","customer":{"city":"Busan","tel/no":"1"},"tags":{"a":1},"marks":["x","y"],"/odd":"z"}""");
+
+        var before = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+        before.UndeclaredFields.Select(f => f.SourceKey).Should().BeEquivalentTo("/customer/tel~1no", "/~1odd");
+
+        h.Hints.Declare(QcHints([.. fields, .. before.UndeclaredFields.Select((f, i) => new FieldHint($"found{i}", ColumnType.Text, SourceKey: f.SourceKey))]));
+        var after = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+
+        after.UndeclaredFields.Should().BeEmpty();
+        after.AbsentFieldCounts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_run_names_a_bounded_number_of_undeclared_fields_and_says_when_there_were_more()
+    {
+        var h = new Harness();
+        h.DeclareQcHints();
+        var members = string.Join(',', Enumerable.Range(0, 101).Select(n => $"\"k{n:000}\":{n}"));
+        await h.Accept($"{{\"lot\":\"L-1\",{members}}}");
+        await h.Accept("""{"lot":"L-2","k000":1,"k100":1}""");
+
+        var result = await h.Projector.ProjectAsync(Qc, TestContext.Current.CancellationToken);
+
+        result.UndeclaredFields.Should().HaveCount(100);
+        result.UndeclaredFields[0].Should().Match<UndeclaredField>(f => f.SourceKey == "k000" && f.Count == 2);
+        result.UndeclaredFieldsTruncated.Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("2026-01-15", "2026-01-15T00:00:00+00:00")]
     [InlineData("2026-01-15T09:30:00", "2026-01-15T09:30:00+00:00")]

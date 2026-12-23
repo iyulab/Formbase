@@ -157,6 +157,7 @@ public sealed class Projector : IProjector
             var mapped = new Mapped([], [], [], new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
             var inserted = 0;
             var from = Watermark.Zero;
+            var undeclared = new UndeclaredFields(UndeclaredFields.ReadBy(schema));
             DeclaredColumns? history = null;
             while (true)
             {
@@ -168,7 +169,7 @@ public sealed class Projector : IProjector
                     history = declared;
                 }
 
-                var window = Map(standing, schema, declared);
+                var window = Map(standing, schema, declared, undeclared);
                 if (standing.Count > 0)
                 {
                     var keys = standing.Where(d => d.Key is not null).Select(d => d.Key!.Value).ToList();
@@ -202,7 +203,7 @@ public sealed class Projector : IProjector
                     $"Another projection of '{type.Value}' recorded its state while this run rebuilt the table; the rows in it may belong to both runs, so the recorded state was cleared and the next projection rebuilds from raw.");
             }
 
-            return Completed(schema, mapped, inserted, rawHead, ProjectionMode.Rebuild);
+            return Completed(schema, mapped, undeclared, inserted, rawHead, ProjectionMode.Rebuild);
         }
         catch (Exception ex)
         {
@@ -243,6 +244,7 @@ public sealed class Projector : IProjector
         var total = new Mapped([], [], [], new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
         var inserted = 0;
         var from = stamp.Watermark;
+        var undeclared = new UndeclaredFields(UndeclaredFields.ReadBy(schema));
         DeclaredColumns? history = null;
         var changing = false;
         try
@@ -257,7 +259,7 @@ public sealed class Projector : IProjector
                     history = declared;
                 }
 
-                var mapped = Map(documents, schema, declared);
+                var mapped = Map(documents, schema, declared, undeclared);
 
                 // Every key among the window's documents is won by one of them, so whatever the key's earlier
                 // documents left goes; every one of its documents' own ids is removed too, so applying the same
@@ -294,7 +296,7 @@ public sealed class Projector : IProjector
                 total.Add(mapped);
                 if (!more)
                 {
-                    return Completed(schema, total, inserted, rawHead, ProjectionMode.Incremental);
+                    return Completed(schema, total, undeclared, inserted, rawHead, ProjectionMode.Incremental);
                 }
 
                 from = to;
@@ -561,13 +563,14 @@ public sealed class Projector : IProjector
     /// (<see cref="SectionRows"/>): a parent whose section cannot be read is one skip, and a row that
     /// cannot be mapped is a skip of the parent document naming the row.
     /// </remarks>
-    private static Mapped Map(IReadOnlyList<StoredDocument> documents, TableSchema schema, DeclaredColumns declared)
+    private static Mapped Map(IReadOnlyList<StoredDocument> documents, TableSchema schema, DeclaredColumns declared, UndeclaredFields undeclared)
     {
         var mapped = new Mapped([], [], [], new Dictionary<string, int>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
         foreach (var document in RecordFold.Latest(documents))
         {
             if (schema.Section is not { } section)
             {
+                undeclared.Count(document.Body!.Root, document.Id);
                 MapOne(mapped, schema, document, document.Body!.Root, ProjectionSystemColumns.RecordOf(document.Id, document.Key), row: null, reasonPrefix: null, declared);
                 continue;
             }
@@ -589,6 +592,7 @@ public sealed class Projector : IProjector
 
             foreach (var row in expansion.Rows)
             {
+                undeclared.Count(row.Body, document.Id);
                 MapOne(mapped, schema, document, row.Body, row.Record, row.Position, $"row {row.Position} of section '{section.SectionField}': ", declared);
             }
         }
@@ -615,7 +619,7 @@ public sealed class Projector : IProjector
         }
     }
 
-    private static ProjectionResult Completed(TableSchema schema, Mapped mapped, int inserted, Watermark rawHead, ProjectionMode mode)
+    private static ProjectionResult Completed(TableSchema schema, Mapped mapped, UndeclaredFields undeclared, int inserted, Watermark rawHead, ProjectionMode mode)
     {
         // A declaration-level fact, not a per-row one: a reference with no way to find its target
         // record (declared before lookups were required) is empty in every row, so this is read off
@@ -627,6 +631,6 @@ public sealed class Projector : IProjector
             .ToArray();
         return ProjectionResult.Completed(inserted, mapped.Skips, mapped.FieldSkips, mapped.AbsentCounts, unresolvedReferences, rawHead)
             with
-        { Mode = mode, NotYetDeclaredFieldCounts = mapped.NotYetDeclaredCounts };
+        { Mode = mode, NotYetDeclaredFieldCounts = mapped.NotYetDeclaredCounts, UndeclaredFields = undeclared.Found, UndeclaredFieldsTruncated = undeclared.Truncated };
     }
 }

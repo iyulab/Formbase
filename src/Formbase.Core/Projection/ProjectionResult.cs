@@ -52,7 +52,7 @@ public sealed record ProjectionResult(
     /// Whether the run rebuilt the table or brought it forward (<see cref="ProjectionMode"/>). On an
     /// incremental run <see cref="Inserted"/>, <see cref="Skipped"/>, <see cref="SkippedFields"/> and
     /// <see cref="AbsentFieldCounts"/> cover the documents that run read — those appended since the last
-    /// projection — while the table and the recorded skips cover everything.
+    /// projection — and so do <see cref="NotYetDeclaredFieldCounts"/> and <see cref="UndeclaredFields"/>, while the table and the recorded skips cover everything.
     /// </summary>
     public ProjectionMode Mode { get; init; } = ProjectionMode.Rebuild;
 
@@ -68,6 +68,17 @@ public sealed record ProjectionResult(
     /// table never counts here either — its documents name the parent's declaration, not the section's.
     /// </summary>
     public IReadOnlyDictionary<string, int> NotYetDeclaredFieldCounts { get; init; } = NoAbsences;
+
+    /// <summary>
+    /// The fields the documents this run read carry and no column reads, the most carried first (<see cref="UndeclaredField"/>).
+    /// Where <see cref="AbsentFieldCounts"/> says a declared field did not come, this says what came that was not
+    /// declared — a field renamed at the sender is in both, once under each name. A repeated section's rows are answered for by the section's own
+    /// projection, not its parent's.
+    /// </summary>
+    public IReadOnlyList<UndeclaredField> UndeclaredFields { get; init; } = [];
+
+    /// <summary>Whether the run met more distinct undeclared fields than it names, so <see cref="UndeclaredFields"/> is only the first of them.</summary>
+    public bool UndeclaredFieldsTruncated { get; init; }
 
     /// <summary>No schema was proposed (e.g. no field hints yet); nothing was projected.</summary>
     public static ProjectionResult NoSchema() =>

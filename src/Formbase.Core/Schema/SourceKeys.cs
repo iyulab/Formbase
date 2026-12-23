@@ -61,9 +61,17 @@ public static class SourceKeys
     {
         ArgumentNullException.ThrowIfNull(name);
         return IsPointer(name)
-            ? "/" + name.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal)
+            ? "/" + Escape(name)
             : name;
     }
+
+    /// <summary><paramref name="name"/> as one step of a JSON Pointer (RFC 6901 §3).</summary>
+    internal static string Escape(string name) =>
+        name.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+
+    /// <summary>The member names <paramref name="key"/> goes through, outermost first: one for a top-level name, one a step for a pointer.</summary>
+    internal static IEnumerable<string> Members(string key) =>
+        IsPointer(key) ? key[1..].Split('/').Select(step => Unescape(step)) : [key];
 
     /// <summary>Whether <paramref name="key"/> is a JSON Pointer rather than one top-level member name.</summary>
     public static bool IsPointer(string key)

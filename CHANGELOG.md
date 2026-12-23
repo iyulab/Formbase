@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- A projection names the fields the documents carry and no declared column reads: `undeclaredFields` on
+  `POST /formtypes/{type}/projection` (`ProjectionResult.UndeclaredFields`), each with its source key, how many records carry it and one
+  document that does. A field renamed at the sender showed only as the old name's absence, and a field newly sent showed nowhere. At
+  most 100 are named; `undeclaredFieldsTruncated` says when there were more.
+- `RelationDef.SectionField` — a schema proposer that delivers a repeated section names the array its rows are cut from.
+
 ### Fixed
 
 - `Formbase.SchemaIntelligence` showed the model the 20 earliest documents of a form type and nothing else, so a field

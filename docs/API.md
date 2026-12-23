@@ -681,7 +681,9 @@ POST /formtypes/orders/projection
   "unresolvedReferences": ["customerName"],
   "notProjectedReason": null,
   "mode": "rebuild",
-  "notYetDeclaredFieldCounts": { "deadline": 3 }
+  "notYetDeclaredFieldCounts": { "deadline": 3 },
+  "undeclaredFields": [{ "sourceKey": "dueDate", "count": 2, "documentId": "…" }],
+  "undeclaredFieldsTruncated": false
 }
 ```
 
@@ -697,7 +699,7 @@ next run rather than landing under a watermark that does not cover them.
 | `incremental` | Nothing but documents changed since the last run. Only documents appended since its watermark are read: records they correct or retire lose their old row, and their own rows and skips are added | Only the documents this run read |
 
 The table and [`GET …/projection/skips`](#what-a-projection-skipped) are what a rebuild would have produced either
-way; only `inserted`, `skipped`, `skippedFields`, `absentFieldCounts` and `notYetDeclaredFieldCounts` change meaning, describing
+way; only `inserted`, `skipped`, `skippedFields`, `absentFieldCounts`, `notYetDeclaredFieldCounts` and `undeclaredFields` change meaning, describing
 the documents the run read. A run that fails partway through marks the projection `unverified`, and
 the next run rebuilds it. So does a run its caller gives up on (a closed connection, a client timeout) once it has
 begun changing the table (*Since 0.41.0* — until then such a run left the table short of the rows it had removed
@@ -738,7 +740,7 @@ unshaped proposal answers `400` `/problems/schema-proposal-invalid`, and a model
 reached at all (connection, timeout, auth, rate limit) answers `503`
 `/problems/schema-proposer-unavailable` — see [Errors](#errors).
 
-Three fields exist so that silence stays visible:
+Four fields exist so that silence stays visible:
 
 - **`absentFieldCounts`** — per declared column, how many projected rows came from documents that did
   not carry the field at all, **though the declaration they were accepted under asked for it** (a column the
@@ -754,6 +756,14 @@ Three fields exist so that silence stays visible:
   host whose declaration source keeps no history — holds it to nothing *known*, so its absences stay in
   `absentFieldCounts` as they always were. A repeated section's table never counts here: its documents name the
   parent's declaration, not the section's.
+- **`undeclaredFields`** — the other direction (*since 0.43.0*): fields the documents carry and no declared column reads, the most
+  carried first, each with how many records carry it and one document to look at. A field renamed at the sender shows in both
+  lists — the old name in `absentFieldCounts`, the new one here — and a field newly added at the sender shows here alone. The
+  value is kept in the raw document; to project it, declare a field with that `sourceKey` and run again. A member of an object some column
+  reads only in part is named by its JSON Pointer (`/customer/phone`); inside an array, or a value a `jsonb` column keeps whole, nothing is
+  named. Records that could not be projected count too. The array a repeated section is cut from is not listed on the parent: the section's own
+  projection names what its rows carry undeclared. A run names at most 100 distinct fields — documents whose member names are
+  themselves values would have no end of them — and `undeclaredFieldsTruncated` is `true` when there were more.
 - **`unresolvedReferences`** — declared columns left empty because their binding could not be
   resolved: a `reference` declared without a lookup. Named rather than silently blank: an empty column with no explanation reads as absent
   data.

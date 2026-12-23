@@ -92,7 +92,9 @@ internal static class ProjectionEndpoints
             !result.Projected ? null
                 : result.Mode == ProjectionMode.Incremental ? ProjectionModeWire.Incremental
                 : ProjectionModeWire.Rebuild,
-            result.NotYetDeclaredFieldCounts));
+            result.NotYetDeclaredFieldCounts,
+            [.. result.UndeclaredFields.Select(f => new UndeclaredFieldResponse(f.SourceKey, f.Count, f.DocumentId.Value))],
+            result.UndeclaredFieldsTruncated));
     }
 
     private static async Task<IResult> GetStatusAsync(

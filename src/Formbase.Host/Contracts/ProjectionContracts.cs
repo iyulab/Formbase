@@ -47,6 +47,11 @@ namespace Formbase.Host.Contracts;
 /// columns, or names none (a document stored before the store kept this reads <c>declarationSeq: null</c>, and its
 /// absences stay in <c>absentFieldCounts</c>); always empty for a repeated section's table.
 /// </param>
+/// <param name="UndeclaredFields">
+/// The fields the documents this run read carry and no declared column reads, the most carried first. The values are in
+/// the raw documents and not in the table. A repeated section's own fields are named by the section's projection, not its parent's.
+/// </param>
+/// <param name="UndeclaredFieldsTruncated">True when the documents carry more such fields than the 100 a run names.</param>
 public sealed record ProjectionRunResponse(
     bool Projected,
     int Inserted,
@@ -57,7 +62,15 @@ public sealed record ProjectionRunResponse(
     IReadOnlyList<string> UnresolvedReferences,
     NotProjectedReasonWire? NotProjectedReason,
     ProjectionModeWire? Mode,
-    IReadOnlyDictionary<string, int> NotYetDeclaredFieldCounts);
+    IReadOnlyDictionary<string, int> NotYetDeclaredFieldCounts,
+    IReadOnlyList<UndeclaredFieldResponse> UndeclaredFields,
+    bool UndeclaredFieldsTruncated);
+
+/// <summary>A field the documents carry and no declared column reads.</summary>
+/// <param name="SourceKey">Where it stands in the document, written as a declared field's <c>sourceKey</c> is — declare one with it to project the field.</param>
+/// <param name="Count">How many of the records the run read carry it (a repeated section's table: how many rows), an explicit null included.</param>
+/// <param name="DocumentId">One document that carries it.</param>
+public sealed record UndeclaredFieldResponse(string SourceKey, int Count, Guid DocumentId);
 
 /// <summary>How a projection run built its table.</summary>
 public enum ProjectionModeWire

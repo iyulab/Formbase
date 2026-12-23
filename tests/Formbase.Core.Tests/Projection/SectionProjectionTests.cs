@@ -75,6 +75,20 @@ public sealed class SectionProjectionTests : IDisposable
         [.. (await engine.Store.QueryAsync(table, new QuerySpec(Limit: 1000), TestContext.Current.CancellationToken))
             .OrderBy(r => (string)r[ProjectionSystemColumns.Record]!, StringComparer.Ordinal)];
 
+    /// <summary>The parent says nothing of the section's array, which is read; the section says what its rows carry beyond its own columns.</summary>
+    [Fact]
+    public async Task What_a_section_row_carries_undeclared_is_named_by_the_section_and_not_its_parent()
+    {
+        var engine = InMemory();
+        await Append(engine, """{"order_no":"A-7","memo":"m","lines":[{"product":"bolt","colour":"red"},{"product":"nut","colour":"blue"}]}""");
+
+        var parent = await engine.Projector.ProjectAsync(Order, TestContext.Current.CancellationToken);
+        var section = await engine.Projector.ProjectAsync(Line, TestContext.Current.CancellationToken);
+
+        parent.UndeclaredFields.Select(f => (f.SourceKey, f.Count)).Should().Equal(("memo", 1));
+        section.UndeclaredFields.Select(f => (f.SourceKey, f.Count)).Should().Equal(("colour", 2));
+    }
+
     [Fact]
     public async Task A_section_row_computes_a_derived_field_from_its_item()
     {

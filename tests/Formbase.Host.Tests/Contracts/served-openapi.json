@@ -1596,7 +1596,9 @@
           "unresolvedReferences",
           "notProjectedReason",
           "mode",
-          "notYetDeclaredFieldCounts"
+          "notYetDeclaredFieldCounts",
+          "undeclaredFields",
+          "undeclaredFieldsTruncated"
         ],
         "type": "object",
         "properties": {
@@ -1678,6 +1680,15 @@
               ],
               "format": "int32"
             }
+          },
+          "undeclaredFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UndeclaredFieldResponse"
+            }
+          },
+          "undeclaredFieldsTruncated": {
+            "type": "boolean"
           }
         }
       },
@@ -2208,6 +2219,31 @@
               "string"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "UndeclaredFieldResponse": {
+        "required": [
+          "sourceKey",
+          "count",
+          "documentId"
+        ],
+        "type": "object",
+        "properties": {
+          "sourceKey": {
+            "type": "string"
+          },
+          "count": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "documentId": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       }

@@ -276,6 +276,22 @@ public sealed class DeclarationSurfaceTests : IClassFixture<WebApplicationFactor
         run.GetProperty("notYetDeclaredFieldCounts").GetProperty("note").GetInt32().Should().Be(1, "the first was written before note existed");
     }
 
+    [Fact]
+    public async Task A_projection_names_the_fields_no_declared_column_reads()
+    {
+        var type = NewFormType();
+        Declare(type, new FormTypeHints(FormTypeRef.Create(type), $"{type}_table", [new FieldHint("amount", ColumnType.Integer)]));
+        var id = await AcceptAsync(type);
+
+        var run = await ReadAsync(await _client.PostAsync($"/formtypes/{type}/projection", null, TestContext.Current.CancellationToken));
+
+        var field = run.GetProperty("undeclaredFields").EnumerateArray().Should().ContainSingle().Subject;
+        field.GetProperty("sourceKey").GetString().Should().Be("total");
+        field.GetProperty("count").GetInt32().Should().Be(1);
+        field.GetProperty("documentId").GetGuid().Should().Be(id);
+        run.GetProperty("undeclaredFieldsTruncated").GetBoolean().Should().BeFalse();
+    }
+
     private async Task<Guid> AcceptAsync(string type)
     {
         var response = await _client.PostAsync(

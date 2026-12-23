@@ -11,4 +11,5 @@ namespace Formbase.Core.Schema;
 /// <param name="TargetTable">The target's table.</param>
 /// <param name="KeyColumn">The column carrying the link (for a child, the target's column holding the parent's value).</param>
 /// <param name="Target">The target's form type, when the relation was proposed from a declaration — what a query on the relation reads the target's columns from.</param>
-public sealed record RelationDef(string Name, RelationKind Kind, string TargetTable, string KeyColumn, Primitives.FormTypeRef? Target = null);
+/// <param name="SectionField">The key, in this table's documents, of the array the target's rows are cut from, when the target is a repeated section; its members are then the target's to read, not this table's.</param>
+public sealed record RelationDef(string Name, RelationKind Kind, string TargetTable, string KeyColumn, Primitives.FormTypeRef? Target = null, string? SectionField = null);
