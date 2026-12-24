@@ -18,6 +18,8 @@
 
 ### Changed
 
+- `MorphDB.Client` 0.46.0 (was 0.45.1), and `docker-compose.yml` runs MorphDB 0.46.0, a security release: an expression in a
+  view, a policy or an index of an earlier server can read outside its project. A server on `0.45.x` still works with this client; move it to `0.46.0`.
 - `IRawStore` has `EraseAsync` and `IProjector` has `WithdrawAsync`; an implementation of either adds it.
 - `StoredDocument.Body` is null for an erased document as well as for a retirement, and `IsRetirement` is true of a retirement only: a
   reader that took «not a retirement» to mean «has a body» asks for the body instead.
