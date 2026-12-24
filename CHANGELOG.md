@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.43.0
+
+The content of a stored document can be erased, a projection names the fields nothing declared reads, and the bundle runs
+MorphDB `0.46.0`, a security release. Breaking for a custom `IRawStore` or `IProjector` (one new method each) and for a
+reader that takes a null `Body` to mean a retirement; an HTTP caller changes nothing. The two columns an
+erasure needs are added to an existing raw store on first use. `Formbase.* 0.43.0` pairs with MorphDB `0.46.x`, and the
+bundle runs `0.46.0`.
 
 ### Added
 
