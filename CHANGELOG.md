@@ -7,6 +7,11 @@
 - What Formbase costs and saves beside a hand-written view over `jsonb` and beside a typed table with migrations is measured and can
   be measured again: `benchmarks/run.sh`, with its results and what they do not say in `benchmarks/README.md`.
 
+### Changed
+
+- `Formbase.M3L` reads M3L with `M3L.Native` 0.32.0. A model that was only inside a hidden comment (`<!-- … -->`) is no longer
+  declared, and `* field: type` declares a field where it was dropped.
+
 ## 0.43.0
 
 The content of a stored document can be erased, a projection names the fields nothing declared reads, and the bundle runs
