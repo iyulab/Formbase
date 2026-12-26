@@ -160,6 +160,49 @@ public sealed class SourceKeysTests
     }
 
     [Fact]
+    public async Task A_number_its_sender_used_to_write_as_text_is_read_when_the_field_says_so()
+    {
+        string[] written = ["21.5", "\"21.5\"", "\"-3e2\"", "\"1,234\"", "\"21,5\"", "\"007\"", "\"+5\"", "\" 21.5\"", "\"21.5\\n\"", "\"\"", "\"n/a\"", "\"1e-30\"", "null"];
+        var ct = TestContext.Current.CancellationToken;
+        async Task<(object?[] Values, ProjectionResult Result)> ReadAsync(FieldHint field)
+        {
+            var (projector, store, raw) = Declared(field);
+            for (var n = 0; n < written.Length; n++)
+            {
+                await raw.AppendAsync(Event, DocumentId.New(), DocumentBody.Parse($$"""{"n":{{n}},"t":{{written[n]}}}"""), cancellationToken: ct);
+            }
+
+            var result = await projector.ProjectAsync(Event, ct);
+            return ([.. (await store.QueryAsync("events", QuerySpec.All, ct)).OrderBy(r => (long)r["n"]!).Select(r => r["t"])], result);
+        }
+
+        var (read, reading) = await ReadAsync(new FieldHint("t", ColumnType.Decimal, NumberAsText: true));
+        read[..3].Should().Equal(21.5m, 21.5m, -300m);
+        read[3..].Should().OnlyContain(v => v == null, "text that is not a number as JSON writes one is never guessed at");
+        reading.SkippedFields.Should().HaveCount(9);
+
+        var (plain, refusing) = await ReadAsync(new FieldHint("t", ColumnType.Decimal));
+        plain.Count(v => v is not null).Should().Be(1, "a field that does not say so reads numbers only");
+        refusing.SkippedFields.Count(s => s.Reason.Contains("numberAsText", StringComparison.Ordinal)).Should().Be(3, "the skip names the option where it would help");
+
+        var (whole, _) = await ReadAsync(new FieldHint("t", ColumnType.Integer, NumberAsText: true));
+        whole.Where(v => v is not null).Should().Equal(-300L);
+    }
+
+    [Theory]
+    [InlineData(ColumnType.Text)]
+    [InlineData(ColumnType.Date)]
+    [InlineData(ColumnType.Jsonb)]
+    public void Reading_a_number_from_text_is_refused_where_there_is_no_number_to_read(ColumnType type)
+    {
+        var act = () => new FieldHint("a", type, NumberAsText: true);
+
+        act.Should().Throw<ArgumentException>();
+        new TableSchema("t", [new ColumnDef("a", ColumnType.Decimal, NumberAsText: true)]).Fingerprint()
+            .Should().NotBe(new TableSchema("t", [new ColumnDef("a", ColumnType.Decimal)]).Fingerprint());
+    }
+
+    [Fact]
     public async Task A_section_follows_its_parents_key_through_a_rename()
     {
         var line = FormTypeRef.Create("line");
@@ -212,6 +255,8 @@ public sealed class SourceKeysTests
     {
         DeclarationJson.DeserializeFields(DeclarationJson.SerializeFields([new FieldHint("a", ColumnType.Text, FormerSourceKeys: ["b", "c"])]))
             .Should().ContainSingle().Which.FormerSourceKeys.Should().Equal("b", "c");
+        DeclarationJson.DeserializeFields(DeclarationJson.SerializeFields([new FieldHint("a", ColumnType.Decimal, NumberAsText: true)]))
+            .Should().ContainSingle().Which.NumberAsText.Should().BeTrue();
         DeclarationJson.DeserializeFields("""[{"Name":"a","Type":"Text","Nullable":true,"SourceKey":"x"}]""")
             .Should().ContainSingle().Which.Should().Be(new FieldHint("a", ColumnType.Text, SourceKey: "x"));
     }

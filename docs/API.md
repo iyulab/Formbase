@@ -526,6 +526,10 @@ in-memory, SQLite and PostgreSQL sources keep it.
   is read by the current key alone. A field read by any of its keys counts neither as absent nor as undeclared. A key named twice is refused
   with `400`, and so are former keys on the key field of a repeated section — they belong on the parent's field, which the section then
   follows. Changing them rebuilds the projection.
+- **`numberAsText`** (*Unreleased*) — `true` lets an `integer` or `decimal` field also read a number written as text, for a sender that
+  wrote `"21.5"` before it wrote `21.5`, or still does. The text must be the number as JSON writes one: `"1,234"`, `"21,5"`, `"007"`,
+  `"+5"`, `" 21.5"` and `"n/a"` are not read, and are listed in `skippedFields` as before. Without it a number written as text is not read,
+  and its skip says that this field would read it. On any other type, or a computed field, it is refused with `400`. Changing it rebuilds the projection.
 - **`derivation`** — makes the field a computed one: the column holds a value computed when the document
   is projected, from the value `sourceKey` (or the field's name) reads, and filters, orders and groups like
   any other column in every store. Three kinds, all in UTC whatever the host's or the store's time zone:

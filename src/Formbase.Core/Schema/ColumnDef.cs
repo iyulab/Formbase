@@ -19,7 +19,8 @@ public sealed record ColumnDef(
     string? BindingTarget = null,
     ReferenceDef? Reference = null,
     FieldDerivation? Derivation = null,
-    IReadOnlyList<string>? FormerSourceKeys = null)
+    IReadOnlyList<string>? FormerSourceKeys = null,
+    bool NumberAsText = false)
 {
     /// <summary>
     /// Where in a raw document this column reads from, when it differs from <see cref="Name"/> — a top-level
@@ -35,6 +36,13 @@ public sealed record ColumnDef(
     /// <exception cref="ArgumentException">A key is blank, a malformed JSON Pointer, or named twice, the current one included.</exception>
     public IReadOnlyList<string>? FormerSourceKeys { get; init => field = SourceKeys.CheckedFormer(value, current: null, nameof(FormerSourceKeys)); } =
         SourceKeys.CheckedFormer(FormerSourceKeys, SourceKey ?? SourceKeys.ForMember(Name), nameof(FormerSourceKeys));
+
+    /// <summary>
+    /// Whether the field also reads a number written as text (<c>"21.5"</c>), as a JSON number is written: no spaces, no thousands
+    /// separators, a point for the decimal. Anything else a string holds stays unread, and is reported.
+    /// </summary>
+    /// <exception cref="ArgumentException">The field is not an integer or a decimal, or is computed.</exception>
+    public bool NumberAsText { get; init; } = ExactNumber.CheckedAsText(NumberAsText, Name, Type, Derivation);
 
     /// <summary>
     /// The key this column reads a raw document by (<see cref="SourceKeys"/>) — <see cref="SourceKey"/> when set,

@@ -340,7 +340,8 @@ internal static class DeclarationEndpoints
                     : new EntityRef(FormTypeRef.Create(f.Target.FormType), f.Target.ValueField, LookupOf(f.Target), f.Target.ViaField),
                 f.BusinessName,
                 f.Derivation?.ToEngine(),
-                f.FormerSourceKeys))],
+                f.FormerSourceKeys,
+                f.NumberAsText))],
             request.Relations is null
                 ? null
                 : [.. request.Relations.Select(r => new RelationHint(
@@ -379,7 +380,8 @@ internal static class DeclarationEndpoints
                 f.BusinessName,
                 f.Derivation?.ToWire(),
                 declaration.BindingStateOf(f).ToWire(),
-                f.FormerSourceKeys))],
+                f.FormerSourceKeys,
+                f.NumberAsText))],
             [.. (declaration.Relations ?? []).Select(r => new DeclaredRelationResponse(
                 r.Name,
                 r.Kind.ToWire(),

@@ -31,7 +31,8 @@ public sealed record FieldHint(
     EntityRef? Target = null,
     string? BusinessName = null,
     FieldDerivation? Derivation = null,
-    IReadOnlyList<string>? FormerSourceKeys = null)
+    IReadOnlyList<string>? FormerSourceKeys = null,
+    bool NumberAsText = false)
 {
     public FieldDerivation? Derivation { get; init; } = FieldDerivation.Checked(Derivation, Name, Type, Binding ?? FieldBinding.Stored);
 
@@ -49,6 +50,13 @@ public sealed record FieldHint(
     /// <exception cref="ArgumentException">A key is blank, a malformed JSON Pointer, or named twice, the current one included.</exception>
     public IReadOnlyList<string>? FormerSourceKeys { get; init => field = SourceKeys.CheckedFormer(value, current: null, nameof(FormerSourceKeys)); } =
         SourceKeys.CheckedFormer(FormerSourceKeys, SourceKey ?? SourceKeys.ForMember(Name), nameof(FormerSourceKeys));
+
+    /// <summary>
+    /// Whether the field also reads a number written as text (<c>"21.5"</c>), as a JSON number is written: no spaces, no thousands
+    /// separators, a point for the decimal. Anything else a string holds stays unread, and is reported.
+    /// </summary>
+    /// <exception cref="ArgumentException">The field is not an integer or a decimal, or is computed.</exception>
+    public bool NumberAsText { get; init; } = ExactNumber.CheckedAsText(NumberAsText, Name, Type, Derivation);
 
     /// <summary>The name a person reads the field by, when one is declared.</summary>
     /// <exception cref="ArgumentException">The name is given but blank.</exception>

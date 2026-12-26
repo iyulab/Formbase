@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Formbase.Core.Schema;
 
@@ -13,7 +14,7 @@ namespace Formbase.Core.Schema;
 /// How a number is written does not matter, only what it is worth: <c>1e3</c>, <c>1000</c> and
 /// <c>1000.00</c> are one value.
 /// </remarks>
-internal static class ExactNumber
+internal static partial class ExactNumber
 {
     // Far past anything a decimal holds; it keeps the exponent arithmetic below from overflowing.
     private const long ExponentLimit = 1_000_000_000;
@@ -21,6 +22,31 @@ internal static class ExactNumber
     /// <summary>Whether the JSON number <paramref name="number"/> is held by <paramref name="value"/> as written.</summary>
     public static bool TryRead(JsonElement number, out decimal value) =>
         number.TryGetDecimal(out value) && Holds(value, number.GetRawText());
+
+    /// <summary>
+    /// The JSON number <paramref name="text"/> writes, and nothing looser: <c>1,234</c>, <c>21,5</c>, <c>007</c>, <c>+5</c> and a value
+    /// with spaces around it are not numbers here, because a reader who guessed at one would put a wrong value where an empty one can be found.
+    /// </summary>
+    public static bool TryReadText(string text, out JsonElement number)
+    {
+        number = default;
+        if (!JsonNumber().IsMatch(text))
+        {
+            return false;
+        }
+
+        number = JsonElement.Parse(text);
+        return true;
+    }
+
+    /// <summary>Refuses a declaration to read numbers from text on a field that does not hold a number the document wrote.</summary>
+    public static bool CheckedAsText(bool numberAsText, string name, ColumnType type, FieldDerivation? derivation) =>
+        numberAsText && (type is not (ColumnType.Integer or ColumnType.Decimal) || derivation is not null)
+            ? throw new ArgumentException($"Field '{name}' cannot read a number written as text: only an integer or a decimal that is not computed can.", nameof(numberAsText))
+            : numberAsText;
+
+    [GeneratedRegex(@"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonNumber();
 
     /// <summary>Whether <paramref name="text"/>, read with <paramref name="styles"/>, is held by <paramref name="value"/> as written.</summary>
     public static bool TryParse(string text, NumberStyles styles, out decimal value) =>

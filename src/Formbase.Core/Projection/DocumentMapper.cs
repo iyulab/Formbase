@@ -184,6 +184,16 @@ internal static class DocumentMapper
             return false;
         }
 
+        var numberInText = column.Type is ColumnType.Integer or ColumnType.Decimal
+            && field.ValueKind == JsonValueKind.String
+            && ExactNumber.TryReadText(field.GetString()!, out var written)
+                ? written
+                : (JsonElement?)null;
+        if (column.NumberAsText && numberInText is { } number)
+        {
+            field = number;
+        }
+
         switch (column.Type)
         {
             case ColumnType.Text:
@@ -282,7 +292,9 @@ internal static class DocumentMapper
                 return false;
         }
 
-        reason = $"field '{column.Name}' is not convertible to {column.Type}";
+        reason = numberInText is not null && !column.NumberAsText
+            ? $"field '{column.Name}' is not convertible to {column.Type}: it is a number written as text, which a field declared with numberAsText reads"
+            : $"field '{column.Name}' is not convertible to {column.Type}";
         return false;
     }
 }

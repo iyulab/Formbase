@@ -82,6 +82,7 @@ public sealed record DeclaredIndex(IReadOnlyList<string> Fields);
 /// takes its value from another form type without saying whether it is read now or was fixed then, or <c>stored</c>.
 /// </param>
 /// <param name="FormerSourceKeys">The keys the field was sent under before, tried in order where a document lacks the current one, or <see langword="null"/>.</param>
+/// <param name="NumberAsText">Whether an <c>integer</c> or <c>decimal</c> field also reads a number written as text.</param>
 public sealed record DeclaredFieldResponse(
     string Name,
     DeclaredColumnType Type,
@@ -92,7 +93,8 @@ public sealed record DeclaredFieldResponse(
     string? BusinessName = null,
     DeclaredDerivation? Derivation = null,
     DeclaredBindingState BindingState = DeclaredBindingState.Stored,
-    IReadOnlyList<string>? FormerSourceKeys = null);
+    IReadOnlyList<string>? FormerSourceKeys = null,
+    bool NumberAsText = false);
 
 /// <param name="FormType">The form type the bound field's value comes from.</param>
 /// <param name="ValueField">
@@ -190,6 +192,10 @@ public sealed record DeclarationRequest(
 /// The keys the same field was sent under before its sender renamed it, tried in order in a document that does not carry the
 /// current one. Each is written as <c>sourceKey</c> is; a key named twice is refused.
 /// </param>
+/// <param name="NumberAsText">
+/// Whether the field also reads a number written as text (<c>"21.5"</c>), written as JSON writes one. Only an <c>integer</c> or a
+/// <c>decimal</c> that is not computed may say so; anything else is refused.
+/// </param>
 public sealed record DeclaredFieldRequest(
     string Name,
     DeclaredColumnType Type,
@@ -199,7 +205,8 @@ public sealed record DeclaredFieldRequest(
     DeclaredTargetResponse? Target = null,
     string? BusinessName = null,
     DeclaredDerivation? Derivation = null,
-    IReadOnlyList<string>? FormerSourceKeys = null);
+    IReadOnlyList<string>? FormerSourceKeys = null,
+    bool NumberAsText = false);
 
 /// <summary>
 /// A computed field's derivation on the wire. Each kind takes exactly its own parameter: <c>fromEpoch</c>

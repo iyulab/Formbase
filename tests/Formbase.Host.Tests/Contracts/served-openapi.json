@@ -1316,6 +1316,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "numberAsText": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -1392,6 +1396,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "numberAsText": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

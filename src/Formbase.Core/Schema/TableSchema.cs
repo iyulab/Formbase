@@ -55,6 +55,12 @@ public sealed record TableSchema(
                 canonical.Append(Sep).Append('←').AppendJoin(Sep, former);
             }
 
+            if (column.NumberAsText)
+            {
+                // Only when declared, for the same reason.
+                canonical.Append(Sep).Append('"');
+            }
+
             if (column.Reference is { } reference)
             {
                 // Appended only when present, so a schema without resolved references keeps the

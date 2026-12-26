@@ -326,11 +326,12 @@ public sealed class DeclarationWriteTests : IClassFixture<WebApplicationFactory<
         var type = NewFormType();
         var renamed = await _client.PutAsJsonAsync(
             $"/formtypes/{type}/declaration",
-            new { tableName = $"t_{type}", declarationVersion = 1, fields = new[] { new { name = "quantity", type = "integer", formerSourceKeys = (string[])["qty", "/line/qty"] } } },
+            new { tableName = $"t_{type}", declarationVersion = 1, fields = new[] { new { name = "quantity", type = "integer", formerSourceKeys = (string[])["qty", "/line/qty"], numberAsText = true } } },
             TestContext.Current.CancellationToken);
         renamed.StatusCode.Should().Be(HttpStatusCode.Created, await renamed.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         var read = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/declaration", TestContext.Current.CancellationToken));
         read.GetProperty("fields")[0].GetProperty("formerSourceKeys").EnumerateArray().Select(k => k.GetString()).Should().Equal("qty", "/line/qty");
+        read.GetProperty("fields")[0].GetProperty("numberAsText").GetBoolean().Should().BeTrue();
 
         var repeated = await _client.PutAsJsonAsync(
             $"/formtypes/{NewFormType()}/declaration",
