@@ -80,13 +80,13 @@ async Task ChangesAsync(int total)
             "ALTER TABLE changing ADD COLUMN operator text",
             () => columns.Add(("operator", "operator", "text"))),
         ("`qty` becomes `quantity`",
-            [.. first, new("operator", ColumnType.Text), new("quantity", ColumnType.Integer)],
+            [.. first[..4], new("quantity", ColumnType.Integer, FormerSourceKeys: ["qty"]), .. first[5..], new("operator", ColumnType.Text)],
             FirstView.Replace("AS temperature\n", "AS temperature,\n  body->>'operator' AS operator\n")
                 .Replace("(body->>'qty')::bigint AS qty", "coalesce(body->>'quantity', body->>'qty')::bigint AS quantity"),
             "ALTER TABLE changing RENAME COLUMN qty TO quantity",
             () => columns[4] = ("quantity", "quantity", "bigint")),
         ("`temperature` becomes a number",
-            [.. first[..6], new("temperature", ColumnType.Decimal), new("operator", ColumnType.Text), new("quantity", ColumnType.Integer)],
+            [.. first[..4], new("quantity", ColumnType.Integer, FormerSourceKeys: ["qty"]), first[5], new("temperature", ColumnType.Decimal), new("operator", ColumnType.Text)],
             FirstView.Replace("body->>'temperature' AS temperature\n", string.Format(number, "body->>'temperature'") + " AS temperature,\n  body->>'operator' AS operator\n")
                 .Replace("(body->>'qty')::bigint AS qty", "coalesce(body->>'quantity', body->>'qty')::bigint AS quantity"),
             $"ALTER TABLE changing ALTER COLUMN temperature TYPE numeric USING {string.Format(number, "temperature")}",

@@ -81,6 +81,7 @@ public sealed record DeclaredIndex(IReadOnlyList<string> Fields);
 /// What the declaration amounts to for the field's time binding: the declared binding, or <c>undecided</c> for a field that
 /// takes its value from another form type without saying whether it is read now or was fixed then, or <c>stored</c>.
 /// </param>
+/// <param name="FormerSourceKeys">The keys the field was sent under before, tried in order where a document lacks the current one, or <see langword="null"/>.</param>
 public sealed record DeclaredFieldResponse(
     string Name,
     DeclaredColumnType Type,
@@ -90,7 +91,8 @@ public sealed record DeclaredFieldResponse(
     DeclaredTargetResponse? Target,
     string? BusinessName = null,
     DeclaredDerivation? Derivation = null,
-    DeclaredBindingState BindingState = DeclaredBindingState.Stored);
+    DeclaredBindingState BindingState = DeclaredBindingState.Stored,
+    IReadOnlyList<string>? FormerSourceKeys = null);
 
 /// <param name="FormType">The form type the bound field's value comes from.</param>
 /// <param name="ValueField">
@@ -184,6 +186,10 @@ public sealed record DeclarationRequest(
 /// all in UTC. The field's type must be what the derivation computes (<c>integer</c> for a part, else
 /// <c>timestamp</c>) and its binding <c>stored</c>; anything else is refused.
 /// </param>
+/// <param name="FormerSourceKeys">
+/// The keys the same field was sent under before its sender renamed it, tried in order in a document that does not carry the
+/// current one. Each is written as <c>sourceKey</c> is; a key named twice is refused.
+/// </param>
 public sealed record DeclaredFieldRequest(
     string Name,
     DeclaredColumnType Type,
@@ -192,7 +198,8 @@ public sealed record DeclaredFieldRequest(
     DeclaredBinding? Binding = null,
     DeclaredTargetResponse? Target = null,
     string? BusinessName = null,
-    DeclaredDerivation? Derivation = null);
+    DeclaredDerivation? Derivation = null,
+    IReadOnlyList<string>? FormerSourceKeys = null);
 
 /// <summary>
 /// A computed field's derivation on the wire. Each kind takes exactly its own parameter: <c>fromEpoch</c>

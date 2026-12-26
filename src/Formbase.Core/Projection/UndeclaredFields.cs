@@ -34,7 +34,10 @@ internal sealed class UndeclaredFields(UndeclaredFields.Node read)
         var root = new Node();
         foreach (var column in schema.Columns)
         {
-            root.Add(column.ExtractionKey);
+            foreach (var key in column.ExtractionKeys)
+            {
+                root.Add(key);
+            }
         }
 
         foreach (var relation in schema.Relations ?? [])

@@ -129,4 +129,99 @@ public sealed class SourceKeysTests
 
         rows.Should().ContainSingle().Which.Body.GetProperty("order_no").GetString().Should().Be("A-7");
     }
+
+    [Fact]
+    public async Task A_field_its_sender_renamed_stays_one_column()
+    {
+        var (projector, store, raw) = Declared(new FieldHint("quantity", ColumnType.Integer, FormerSourceKeys: ["qty", "/line/qty"]));
+        foreach (var json in new[]
+        {
+            """{"n":1,"quantity":10}""",
+            """{"n":2,"qty":20}""",
+            """{"n":3,"line":{"qty":30}}""",
+            """{"n":4,"quantity":null,"qty":40}""",
+            """{"n":5,"quantity":50,"qty":51}""",
+            """{"n":6}""",
+            """{"n":7,"quantity":"many","qty":70}""",
+        })
+        {
+            await raw.AppendAsync(Event, DocumentId.New(), DocumentBody.Parse(json), cancellationToken: TestContext.Current.CancellationToken);
+        }
+
+        var result = await projector.ProjectAsync(Event, TestContext.Current.CancellationToken);
+
+        var rows = await store.QueryAsync("events", QuerySpec.All, TestContext.Current.CancellationToken);
+        rows.OrderBy(r => (long)r["n"]!).Select(r => r["quantity"]).Should().Equal(
+            new object?[] { 10L, 20L, 30L, null, 50L, null, null },
+            "a null is an answer, and a value the column cannot hold is reported rather than passed over for an older one");
+        result.AbsentFieldCounts.Should().Contain("quantity", 1, "only the sixth document carries it under none of its names");
+        result.SkippedFields.Should().ContainSingle().Which.Field.Should().Be("quantity");
+        result.UndeclaredFields.Should().BeEmpty("a field read under a former key is read");
+    }
+
+    [Fact]
+    public async Task A_section_follows_its_parents_key_through_a_rename()
+    {
+        var line = FormTypeRef.Create("line");
+        var raw = new InMemoryRawStore();
+        var hints = new InMemoryFieldHintSource();
+        hints.Declare(new FormTypeHints(Event, "events",
+            [new FieldHint("orderNo", ColumnType.Text, FormerSourceKeys: ["order_no"])],
+            [new RelationHint("lines", RelationKind.Child, line, "orderNo", "lines")]));
+        hints.Declare(new FormTypeHints(line, "lines", [new FieldHint("orderNo", ColumnType.Text), new FieldHint("item", ColumnType.Text)]));
+        var store = new InMemoryProjectionStore();
+        var projector = new Projector(raw, new HintSchemaProposer(hints), store, new InMemoryProjectionState());
+        var ct = TestContext.Current.CancellationToken;
+        await raw.AppendAsync(Event, DocumentId.New(), DocumentBody.Parse("""{"order_no":"A","lines":[{"item":"x"}]}"""), cancellationToken: ct);
+        await raw.AppendAsync(Event, DocumentId.New(), DocumentBody.Parse("""{"orderNo":"B","lines":[{"item":"y"}]}"""), cancellationToken: ct);
+
+        await projector.ProjectAsync(line, ct);
+
+        (await store.QueryAsync("lines", QuerySpec.All, ct)).Select(r => ((string?)r["orderNo"], (string?)r["item"]))
+            .Should().BeEquivalentTo([("A", "x"), ("B", "y")]);
+        var onTheSection = () => SectionDef.From(
+            new SectionSource(new FormTypeHints(Event, "events", [new FieldHint("orderNo", ColumnType.Text)]), new RelationHint("lines", RelationKind.Child, line, "orderNo", "lines")),
+            new FormTypeHints(line, "lines", [new FieldHint("orderNo", ColumnType.Text, FormerSourceKeys: ["order_no"])]));
+        onTheSection.Should().Throw<ArgumentException>().WithMessage("*former keys belong on the parent's field*");
+    }
+
+    [Fact]
+    public void Former_keys_move_the_fingerprint_only_when_declared()
+    {
+        static string Of(params string[]? former) => new TableSchema("t", [new ColumnDef("a", ColumnType.Text, FormerSourceKeys: former)]).Fingerprint();
+
+        Of([]).Should().Be(Of(null), "none is none");
+        Of("b").Should().NotBe(Of(null));
+        Of("b", "c").Should().NotBe(Of("c", "b"), "their order decides what is read");
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("b", "b")]
+    [InlineData(" ")]
+    [InlineData("/x~2")]
+    public void A_former_key_named_twice_or_unreadable_is_refused(params string[] former)
+    {
+        var act = () => new FieldHint("a", ColumnType.Text, FormerSourceKeys: former);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void Former_keys_are_stored_and_a_field_stored_before_them_reads_back_without_any()
+    {
+        DeclarationJson.DeserializeFields(DeclarationJson.SerializeFields([new FieldHint("a", ColumnType.Text, FormerSourceKeys: ["b", "c"])]))
+            .Should().ContainSingle().Which.FormerSourceKeys.Should().Equal("b", "c");
+        DeclarationJson.DeserializeFields("""[{"Name":"a","Type":"Text","Nullable":true,"SourceKey":"x"}]""")
+            .Should().ContainSingle().Which.Should().Be(new FieldHint("a", ColumnType.Text, SourceKey: "x"));
+    }
+
+    private static (Projector Projector, InMemoryProjectionStore Store, InMemoryRawStore Raw) Declared(FieldHint field)
+    {
+        var raw = new InMemoryRawStore();
+        var hints = new InMemoryFieldHintSource();
+        hints.Declare(new FormTypeHints(Event, "events", [new FieldHint("n", ColumnType.Integer), field]));
+        var store = new InMemoryProjectionStore();
+        return (new Projector(raw, new HintSchemaProposer(hints), store, new InMemoryProjectionState()), store, raw);
+    }
 }

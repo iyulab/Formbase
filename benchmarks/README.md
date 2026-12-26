@@ -16,7 +16,8 @@ both. It needs `initdb` and `pg_ctl` on the `PATH` (or `PG_BIN`), git and the .N
 
 Formbase 0.43.0 · MorphDB 0.46.0 · PostgreSQL 18.6 · .NET 11.0.101 · Apple M5 Ultra (30 cores), macOS · 2026-12-26. Generated inspection
 reports of about 200 bytes, nine fields. The machine was running other work; the three ways take turns within a run, and a second run
-put Formbase on the same side of the others in every cell, most figures within a quarter.
+put Formbase on the same side of the others in every cell, most figures within a quarter. The section on a changing form
+was measured again, twice, when `formerSourceKeys` was added; `formerSourceKeys` is not in 0.43.0.
 
 ## In short
 
@@ -26,8 +27,8 @@ put Formbase on the same side of the others in every cell, most figures within a
 | the form does not change, or nobody will ask for what was not kept | table + migration |
 | documents keep arriving into a large table that must stay current; being told what a changed form left out; no SQL to write per form | Formbase |
 
-Formbase is slower than a materialized view at everything but keeping a large table current, and today it does not read a field across a
-change of its name or its type into one column.
+Formbase is slower than a materialized view at everything but keeping a large table current, and today it does not read a
+number that used to be typed as text into the column that holds the number.
 
 ## When the form changes
 
@@ -42,11 +43,11 @@ Rows holding the right value after all three, of 100,000. The others are empty; 
 | column | Formbase | documents + view | table + migration |
 |---|---|---|---|
 | `operator` | **100,000** | **100,000** | 74,000 — the first 26,000 were never kept |
-| `quantity`, in one column | 50,000 | **100,000** | 99,000 — 1,000 arrived before the migration |
+| `quantity`, in one column | **100,000** | **100,000** | 99,000 — 1,000 arrived before the migration |
 | `temperature`, as a number | 26,448 | **100,000** | **100,000** — and what was typed is gone |
 
-- **Formbase loses nothing, and cannot yet bring all of it together.** The documents are all there. But a column reads one key, so
-  `qty` and `quantity` are two columns, and a `decimal` column does not read a number written as text. The view says both in an expression.
+- **Formbase loses nothing, and cannot yet bring all of it together.** The documents are all there, and `quantity` declares `qty` as the key it
+  used to come under (`formerSourceKeys`). But a `decimal` column does not read a number written as text; the view says it in an expression.
 - **Formbase alone says what happened.** Before anybody had changed anything, its next run named `quantity` as carried by 1,000
   documents and declared by nobody, and `qty` as absent from 1,000. Values it could not read are listed by document. The view and the
   table hold empty cells and say nothing.
@@ -55,9 +56,9 @@ What a person writes, and how long until the table shows it:
 
 | change | Formbase: one field of the declaration | documents + view: one expression, the view dropped and created | table + migration: one `ALTER TABLE`, and the insert code |
 |---|---|---|---|
-| `operator` | 2.9 s | 31 ms | 0.9 ms |
-| `quantity` | 4.5 s | 54 ms | 0.7 ms |
-| `temperature` | 6.7 s | 99 ms | 69 ms |
+| `operator` | 2.2 s | 24 ms | 0.6 ms |
+| `quantity` | 2.9 s | 39 ms | 0.7 ms |
+| `temperature` | 4.7 s | 77 ms | 53 ms |
 
 The run prints the SQL it used. While Formbase builds, readers keep the table they had; dropping the view takes it from them until the new one is there.
 

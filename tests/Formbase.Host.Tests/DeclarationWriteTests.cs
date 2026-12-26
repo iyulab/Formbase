@@ -321,6 +321,26 @@ public sealed class DeclarationWriteTests : IClassFixture<WebApplicationFactory<
     }
 
     [Fact]
+    public async Task Former_source_keys_are_stored_and_read_back_and_a_repeated_one_is_refused()
+    {
+        var type = NewFormType();
+        var renamed = await _client.PutAsJsonAsync(
+            $"/formtypes/{type}/declaration",
+            new { tableName = $"t_{type}", declarationVersion = 1, fields = new[] { new { name = "quantity", type = "integer", formerSourceKeys = (string[])["qty", "/line/qty"] } } },
+            TestContext.Current.CancellationToken);
+        renamed.StatusCode.Should().Be(HttpStatusCode.Created, await renamed.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        var read = await ReadAsync(await _client.GetAsync($"/formtypes/{type}/declaration", TestContext.Current.CancellationToken));
+        read.GetProperty("fields")[0].GetProperty("formerSourceKeys").EnumerateArray().Select(k => k.GetString()).Should().Equal("qty", "/line/qty");
+
+        var repeated = await _client.PutAsJsonAsync(
+            $"/formtypes/{NewFormType()}/declaration",
+            new { tableName = "t", declarationVersion = 1, fields = new[] { new { name = "quantity", type = "integer", formerSourceKeys = (string[])["quantity"] } } },
+            TestContext.Current.CancellationToken);
+        repeated.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ReadAsync(repeated)).GetProperty("type").GetString().Should().Be("/problems/invalid-declaration");
+    }
+
+    [Fact]
     public async Task A_derivation_is_stored_and_read_back_and_one_the_field_type_does_not_fit_is_refused()
     {
         var type = NewFormType();

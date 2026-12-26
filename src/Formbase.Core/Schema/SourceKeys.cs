@@ -53,6 +53,62 @@ public static class SourceKeys
     }
 
     /// <summary>
+    /// The keys a field was sent under before <paramref name="current"/>, in the order they are tried, each one a document can be read
+    /// by — or null when there are none.
+    /// </summary>
+    /// <exception cref="ArgumentException">A key is blank or a malformed JSON Pointer, or is named twice, <paramref name="current"/> included.</exception>
+    public static IReadOnlyList<string>? CheckedFormer(IReadOnlyList<string>? former, string? current, string paramName)
+    {
+        if (former is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        if (current is not null)
+        {
+            named.Add(current);
+        }
+
+        foreach (var key in former)
+        {
+            if (Checked(key, paramName) is null)
+            {
+                throw new ArgumentException("A former source key must not be null.", paramName);
+            }
+
+            if (!named.Add(key))
+            {
+                throw new ArgumentException($"The source key '{key}' is named twice. A field reads each key once: the current one first, then the former ones in order.", paramName);
+            }
+        }
+
+        return [.. former];
+    }
+
+    /// <summary>
+    /// The value <paramref name="key"/> reads in <paramref name="root"/>, or, when the document does not carry it, the first of
+    /// <paramref name="former"/> that it does. A present JSON <c>null</c> is an answer and ends the search.
+    /// </summary>
+    public static bool TryResolve(JsonElement root, string key, IReadOnlyList<string>? former, out JsonElement value)
+    {
+        if (TryResolve(root, key, out value))
+        {
+            return true;
+        }
+
+        foreach (var earlier in former ?? [])
+        {
+            if (TryResolve(root, earlier, out value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// The key that reads the top-level member named <paramref name="name"/> — the name itself, or its
     /// pointer when the name starts with <c>/</c> and would otherwise be read as one. A field with no source
     /// key is read by its own name this way.

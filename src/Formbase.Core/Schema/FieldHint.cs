@@ -30,7 +30,8 @@ public sealed record FieldHint(
     FieldBinding? Binding = null,
     EntityRef? Target = null,
     string? BusinessName = null,
-    FieldDerivation? Derivation = null)
+    FieldDerivation? Derivation = null,
+    IReadOnlyList<string>? FormerSourceKeys = null)
 {
     public FieldDerivation? Derivation { get; init; } = FieldDerivation.Checked(Derivation, Name, Type, Binding ?? FieldBinding.Stored);
 
@@ -40,6 +41,14 @@ public sealed record FieldHint(
     /// </summary>
     /// <exception cref="ArgumentException">The key is given but blank, or not a valid JSON Pointer.</exception>
     public string? SourceKey { get; init => field = SourceKeys.Checked(value, nameof(SourceKey)); } = SourceKeys.Checked(SourceKey, nameof(SourceKey));
+
+    /// <summary>
+    /// The keys the same field was sent under before, tried in order in a document that does not carry the current one
+    /// — the field stays one column when its sender renames it. Null when there are none.
+    /// </summary>
+    /// <exception cref="ArgumentException">A key is blank, a malformed JSON Pointer, or named twice, the current one included.</exception>
+    public IReadOnlyList<string>? FormerSourceKeys { get; init => field = SourceKeys.CheckedFormer(value, current: null, nameof(FormerSourceKeys)); } =
+        SourceKeys.CheckedFormer(FormerSourceKeys, SourceKey ?? SourceKeys.ForMember(Name), nameof(FormerSourceKeys));
 
     /// <summary>The name a person reads the field by, when one is declared.</summary>
     /// <exception cref="ArgumentException">The name is given but blank.</exception>

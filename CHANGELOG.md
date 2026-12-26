@@ -4,6 +4,9 @@
 
 ### Added
 
+- `formerSourceKeys` on a declared field (`FieldHint.FormerSourceKeys`): the keys the field was sent under before its sender renamed it, read
+  where a document lacks the current one. A renamed field took two columns until now, one for the documents before and one for those after.
+  A declaration without them reads, projects and fingerprints as before. `ColumnDef` and `SectionDef` carry them to a custom schema proposer or store.
 - What Formbase costs and saves beside a hand-written view over `jsonb` and beside a typed table with migrations is measured and can
   be measured again: `benchmarks/run.sh`, with its results and what they do not say in `benchmarks/README.md`.
 

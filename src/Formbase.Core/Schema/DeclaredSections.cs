@@ -86,7 +86,8 @@ public static class DeclaredSections
 
         var column = hints.Fields.FirstOrDefault(f =>
             string.Equals(f.Name, field, StringComparison.Ordinal) ||
-            string.Equals(f.SourceKey, field, StringComparison.Ordinal));
+            string.Equals(f.SourceKey, field, StringComparison.Ordinal) ||
+            (f.FormerSourceKeys?.Contains(field, StringComparer.Ordinal) ?? false));
         if (column is not null)
         {
             throw new ArgumentException(

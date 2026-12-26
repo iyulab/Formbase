@@ -1307,6 +1307,15 @@
                 "$ref": "#/components/schemas/DeclaredDerivation"
               }
             ]
+          },
+          "formerSourceKeys": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -1374,6 +1383,15 @@
           },
           "bindingState": {
             "$ref": "#/components/schemas/DeclaredBindingState"
+          },
+          "formerSourceKeys": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

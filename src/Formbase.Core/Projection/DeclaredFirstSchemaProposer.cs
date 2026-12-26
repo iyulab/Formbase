@@ -57,7 +57,7 @@ public sealed class DeclaredFirstSchemaProposer : ISchemaProposer
         var claimedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var column in declared.Columns)
         {
-            claimedKeys.Add(column.ExtractionKey);
+            claimedKeys.UnionWith(column.ExtractionKeys);
             claimedNames.Add(column.Name);
         }
 

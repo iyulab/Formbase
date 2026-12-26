@@ -21,14 +21,15 @@ namespace Formbase.Core.Schema;
 /// written under in its row: the one field the section declares beside its key field. Null when the section
 /// declares more than that, and its items must be objects.
 /// </param>
-public sealed record SectionDef(FormTypeRef ParentType, string SectionField, string? ParentKey, string RowKey, string? ValueMember = null)
+/// <param name="FormerParentKeys">The keys the parent's key field was sent under before (<see cref="FieldHint.FormerSourceKeys"/>), read where a document lacks <paramref name="ParentKey"/>.</param>
+public sealed record SectionDef(FormTypeRef ParentType, string SectionField, string? ParentKey, string RowKey, string? ValueMember = null, IReadOnlyList<string>? FormerParentKeys = null)
 {
     /// <summary>
     /// A section's key field is written into each row under its key, so it names a member to write, not a
     /// place to read from — a pointer has nowhere to write to. Held by the declaration (so a declaration
     /// that could never be read is refused when it is made) and again when the section is rendered.
     /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="keyField"/> reads from a JSON Pointer.</exception>
+    /// <exception cref="ArgumentException"><paramref name="keyField"/> reads from a JSON Pointer, or by former keys.</exception>
     internal static void EnsureKeyFieldIsAMember(FormTypeRef section, FieldHint keyField)
     {
         if (keyField.SourceKey is { } sourceKey && SourceKeys.IsPointer(sourceKey))
@@ -36,6 +37,14 @@ public sealed record SectionDef(FormTypeRef ParentType, string SectionField, str
             throw new ArgumentException(
                 $"'{section}' reads its key field '{keyField.Name}' from the JSON Pointer '{sourceKey}'. The key field of a " +
                 "repeated section is written into each row under its key, so it must be a top-level member name.",
+                nameof(keyField));
+        }
+
+        if (keyField.FormerSourceKeys is not null)
+        {
+            throw new ArgumentException(
+                $"'{section}' gives its key field '{keyField.Name}' former source keys. The key field of a repeated section is written " +
+                "into each row from the parent's document, so former keys belong on the parent's field.",
                 nameof(keyField));
         }
     }
@@ -71,6 +80,7 @@ public sealed record SectionDef(FormTypeRef ParentType, string SectionField, str
             source.SectionField,
             parentKey is null ? null : parentKey.SourceKey ?? SourceKeys.ForMember(parentKey.Name),
             rowKey.SourceKey ?? rowKey.Name,
-            valueMember);
+            valueMember,
+            parentKey?.FormerSourceKeys);
     }
 }

@@ -170,7 +170,7 @@ public sealed class LlmSchemaProposer : ISchemaProposer
             foreach (var column in declared.Columns)
             {
                 claims._names.Add(column.Name);
-                claims._keys.Add(column.ExtractionKey);
+                claims._keys.UnionWith(column.ExtractionKeys);
             }
 
             return claims;

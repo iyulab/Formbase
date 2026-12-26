@@ -451,7 +451,7 @@ GET /formtypes/orders/declaration
   "declarationVersion": 1,
   "fields": [
     { "name": "total", "type": "integer", "nullable": false, "sourceKey": null,
-      "binding": "stored", "bindingState": "stored", "target": null, "businessName": "Order total" },
+      "binding": "stored", "bindingState": "stored", "target": null, "businessName": "Order total", "formerSourceKeys": ["amount"] },
     { "name": "customerName", "type": "text", "nullable": true, "sourceKey": null,
       "binding": "reference", "bindingState": "reference", "target": { "formType": "customers", "valueField": "name",
                                           "lookupKey": "id", "viaField": "customerId" },
@@ -519,6 +519,13 @@ in-memory, SQLite and PostgreSQL sources keep it.
   starts with `/` is written `/~1…`. A nested value the document does not reach reads as absent, like a
   missing top-level key. A malformed pointer (a `~` not followed by `0` or `1`) is refused with `400`.
   The key field of a repeated section is written into each row, so it must stay a top-level key.
+- **`formerSourceKeys`** (*Unreleased*) — the keys the same field was sent under before its sender renamed it, each written as
+  `sourceKey` is: `{"name": "quantity", "type": "integer", "formerSourceKeys": ["qty"]}` reads `quantity`, and `qty` in a
+  document that carries no `quantity`, so documents from before and after the rename fill one column. They are tried in the order
+  given, and only where the ones before are missing: a `null` is an answer and ends the search, and a document that carries both
+  is read by the current key alone. A field read by any of its keys counts neither as absent nor as undeclared. A key named twice is refused
+  with `400`, and so are former keys on the key field of a repeated section — they belong on the parent's field, which the section then
+  follows. Changing them rebuilds the projection.
 - **`derivation`** — makes the field a computed one: the column holds a value computed when the document
   is projected, from the value `sourceKey` (or the field's name) reads, and filters, orders and groups like
   any other column in every store. Three kinds, all in UTC whatever the host's or the store's time zone:
@@ -824,7 +831,8 @@ Four fields exist so that silence stays visible:
 - **`undeclaredFields`** — the other direction (*Since 0.43.0*): fields the documents carry and no declared column reads, the most
   carried first, each with how many records carry it and one document to look at. A field renamed at the sender shows in both
   lists — the old name in `absentFieldCounts`, the new one here — and a field newly added at the sender shows here alone. The
-  value is kept in the raw document; to project it, declare a field with that `sourceKey` and run again. A member of an object some column
+  value is kept in the raw document; to project it, declare a field with that `sourceKey` and run again — or, for a field
+  that was renamed, make it the column's `sourceKey` and put the old name in `formerSourceKeys`. A member of an object some column
   reads only in part is named by its JSON Pointer (`/customer/phone`); inside an array, or a value a `jsonb` column keeps whole, nothing is
   named. Records that could not be projected count too. The array a repeated section is cut from is not listed on the parent: the section's own
   projection names what its rows carry undeclared. A run names at most 100 distinct fields — documents whose member names are

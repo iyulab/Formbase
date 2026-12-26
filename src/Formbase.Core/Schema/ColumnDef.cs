@@ -18,7 +18,8 @@ public sealed record ColumnDef(
     FieldBinding Binding = FieldBinding.Stored,
     string? BindingTarget = null,
     ReferenceDef? Reference = null,
-    FieldDerivation? Derivation = null)
+    FieldDerivation? Derivation = null,
+    IReadOnlyList<string>? FormerSourceKeys = null)
 {
     /// <summary>
     /// Where in a raw document this column reads from, when it differs from <see cref="Name"/> — a top-level
@@ -28,8 +29,19 @@ public sealed record ColumnDef(
     public string? SourceKey { get; init => field = SourceKeys.Checked(value, nameof(SourceKey)); } = SourceKeys.Checked(SourceKey, nameof(SourceKey));
 
     /// <summary>
+    /// The keys the same field was sent under before, tried in order in a document that does not carry the current one
+    /// — the field stays one column when its sender renames it. Null when there are none.
+    /// </summary>
+    /// <exception cref="ArgumentException">A key is blank, a malformed JSON Pointer, or named twice, the current one included.</exception>
+    public IReadOnlyList<string>? FormerSourceKeys { get; init => field = SourceKeys.CheckedFormer(value, current: null, nameof(FormerSourceKeys)); } =
+        SourceKeys.CheckedFormer(FormerSourceKeys, SourceKey ?? SourceKeys.ForMember(Name), nameof(FormerSourceKeys));
+
+    /// <summary>
     /// The key this column reads a raw document by (<see cref="SourceKeys"/>) — <see cref="SourceKey"/> when set,
     /// else the top-level member named <see cref="Name"/>.
     /// </summary>
     public string ExtractionKey => SourceKey ?? SourceKeys.ForMember(Name);
+
+    /// <summary>Every key this column reads a document by: <see cref="ExtractionKey"/>, then <see cref="FormerSourceKeys"/>.</summary>
+    public IEnumerable<string> ExtractionKeys => [ExtractionKey, .. FormerSourceKeys ?? []];
 }

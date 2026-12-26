@@ -49,6 +49,12 @@ public sealed record TableSchema(
                 canonical.Append(Sep).Append('ƒ').Append(derivation.Canonical());
             }
 
+            if (column.FormerSourceKeys is { } former)
+            {
+                // Only when declared, so a schema whose fields were never renamed keeps its fingerprint.
+                canonical.Append(Sep).Append('←').AppendJoin(Sep, former);
+            }
+
             if (column.Reference is { } reference)
             {
                 // Appended only when present, so a schema without resolved references keeps the
@@ -81,6 +87,11 @@ public sealed record TableSchema(
                 .Append(Sep).Append(section.SectionField)
                 .Append(Sep).Append(section.ParentKey ?? string.Empty)
                 .Append(Sep).Append(section.RowKey);
+            if (section.FormerParentKeys is { } formerKeys)
+            {
+                canonical.Append(Sep).Append('←').AppendJoin(Sep, formerKeys);
+            }
+
             if (section.ValueMember is { } valueMember)
             {
                 // Only for a section of values, so a section of objects keeps its fingerprint.
