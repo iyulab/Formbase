@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- What Formbase costs and saves beside a hand-written view over `jsonb` and beside a typed table with migrations is measured and can
+  be measured again: `benchmarks/run.sh`, with its results and what they do not say in `benchmarks/README.md`.
+
 ## 0.43.0
 
 The content of a stored document can be erased, a projection names the fields nothing declared reads, and the bundle runs
