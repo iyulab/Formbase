@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures Formbase beside two ways of doing its work by hand, on a PostgreSQL and a MorphDB started for it and removed afterwards.
+# Measures Formbase beside Marten and two ways of doing its work by hand, on a PostgreSQL and a MorphDB started for it and removed afterwards.
 # Needs initdb and pg_ctl on the PATH (PG_BIN names another directory), git and the .NET SDK. MORPHDB_SERVICE names a published
 # MorphDB.Service directory to use instead of cloning and building the release this checkout is paired with, which takes about two minutes.
 #   benchmarks/run.sh [sizes=10000,100000,1000000] [changed=100000]
@@ -29,7 +29,7 @@ build build benchmarks/Formbase.Benchmarks
 "${bin}initdb" -D "$work/data" -U postgres --auth=trust -E UTF8 --locale=C >/dev/null
 "${bin}pg_ctl" -D "$work/data" -w -l "$work/postgres.log" -o "-p $pg_port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c shared_buffers=1GB -c max_wal_size=8GB -c max_connections=200" start >/dev/null || { cat "$work/postgres.log" >&2; exit 1; }
 sql() { "${bin}psql" -h 127.0.0.1 -p "$pg_port" -U postgres -q -v ON_ERROR_STOP=1 "$@"; }
-sql -c 'CREATE DATABASE morphdb' -c 'CREATE DATABASE kept' -c 'CREATE DATABASE typed'
+sql -c 'CREATE DATABASE morphdb' -c 'CREATE DATABASE kept' -c 'CREATE DATABASE typed' -c 'CREATE DATABASE marten'
 sql -d morphdb -f scripts/init-databases.sql
 
 (cd "$MORPHDB_SERVICE" && ASPNETCORE_URLS="http://127.0.0.1:$port" RateLimiting__Enabled=false Serilog__MinimumLevel__Default=Warning \

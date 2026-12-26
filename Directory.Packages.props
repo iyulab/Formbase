@@ -14,6 +14,8 @@
     <PackageVersion Include="M3L.Native" Version="0.32.0" />
     <PackageVersion Include="MorphDB.Client" Version="0.46.0" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
+    <!-- Measured beside Formbase in benchmarks/; no package of this repository depends on it. -->
+    <PackageVersion Include="Marten" Version="10.7.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <!-- Host: the HTTP surface and its OpenAPI document -->
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />

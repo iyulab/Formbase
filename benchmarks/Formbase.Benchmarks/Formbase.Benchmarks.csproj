@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- What keeping documents first costs and saves beside two ways of doing it by hand: benchmarks/README.md.
+  <!-- What keeping documents first costs and saves beside Marten and two ways of doing it by hand: benchmarks/README.md.
        A program run by hand, never packed or part of the test run. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Marten" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>

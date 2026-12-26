@@ -10,7 +10,7 @@
 - `numberAsText` on a declared `integer` or `decimal` field (`FieldHint.NumberAsText`): it also reads a number written as text (`"21.5"`), exactly
   as JSON writes one, so documents from before and after a sender changed the type fill one column. Without it such a value stays
   unread as before, and the reason of its skip names the option.
-- What Formbase costs and saves beside a hand-written view over `jsonb` and beside a typed table with migrations is measured and can
+- What Formbase costs and saves beside Marten, a hand-written view over `jsonb` and a typed table with migrations is measured and can
   be measured again: `benchmarks/run.sh`, with its results and what they do not say in `benchmarks/README.md`.
 
 ### Changed

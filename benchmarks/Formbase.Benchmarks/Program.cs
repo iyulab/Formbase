@@ -22,6 +22,8 @@ var project = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProper
 await using var formbase = new FormbaseWay(Connection("formbase", "postgres"), args[1], project);
 await using var kept = new SqlWay(Connection("kept", "postgres"));
 await using var typed = new SqlWay(Connection("typed", "postgres"));
+await using var marten = new MartenWay(Connection("marten", "postgres"));
+await using var projected = new SqlWay(Connection("marten", "postgres")); // Marten's table is a plain one, read as one.
 
 await WarmUpAsync();
 await ChangesAsync(changed);
@@ -42,6 +44,11 @@ async Task ChangesAsync(int total)
         new("lot", ColumnType.Text), new("product", ColumnType.Text), new("line", ColumnType.Text), new("inspectedOn", ColumnType.Date),
         new("qty", ColumnType.Integer), new("result", ColumnType.Text), new("temperature", ColumnType.Text),
     ];
+    Read[] firstRead =
+    [
+        Read.Text("lot", "lot"), Read.Text("product", "product"), Read.Text("line", "line"), Read.Date("inspected_on", "inspectedOn"),
+        Read.Integer("qty", "qty"), Read.Text("result", "result"), Read.Text("temperature", "temperature"),
+    ];
     var columns = new List<(string Column, string Field, string Type)>
     {
         ("lot", "lot", "text"), ("product", "product", "text"), ("line", "line", "text"), ("inspected_on", "inspectedOn", "date"),
@@ -59,6 +66,7 @@ async Task ChangesAsync(int total)
             await formbase.AcceptAsync("changing", batch);
             await kept.KeepAsync("changing", batch);
             await typed.InsertAsync("changing", batch, [.. columns]);
+            await marten.AppendAsync("changing", batch);
         }
     }
 
@@ -72,38 +80,45 @@ async Task ChangesAsync(int total)
     var number = """CASE WHEN {0} ~ '^-?[0-9]+(\.[0-9]+)?$' THEN ({0})::numeric END""";
 
     // The person's part of each change: what they write for each way, run here as written.
-    (string Name, FieldHint[] Declaration, string View, string Migration, Action Code)[] changes =
+    (string Name, FieldHint[] Declaration, string View, string Migration, Action Code, Read[] Projection)[] changes =
     [
         ("add `operator`",
             [.. first, new("operator", ColumnType.Text)],
             FirstView.Replace("AS temperature\n", "AS temperature,\n  body->>'operator' AS operator\n"),
             "ALTER TABLE changing ADD COLUMN operator text",
-            () => columns.Add(("operator", "operator", "text"))),
+            () => columns.Add(("operator", "operator", "text")),
+            [.. firstRead, Read.Text("operator", "operator")]),
         ("`qty` becomes `quantity`",
             [.. first[..4], new("quantity", ColumnType.Integer, FormerSourceKeys: ["qty"]), .. first[5..], new("operator", ColumnType.Text)],
             FirstView.Replace("AS temperature\n", "AS temperature,\n  body->>'operator' AS operator\n")
                 .Replace("(body->>'qty')::bigint AS qty", "coalesce(body->>'quantity', body->>'qty')::bigint AS quantity"),
             "ALTER TABLE changing RENAME COLUMN qty TO quantity",
-            () => columns[4] = ("quantity", "quantity", "bigint")),
+            () => columns[4] = ("quantity", "quantity", "bigint"),
+            [.. firstRead[..4], Read.Integer("quantity", "quantity", "qty"), .. firstRead[5..], Read.Text("operator", "operator")]),
         ("`temperature` becomes a number",
             [.. first[..4], new("quantity", ColumnType.Integer, FormerSourceKeys: ["qty"]), first[5], new("temperature", ColumnType.Decimal, NumberAsText: true), new("operator", ColumnType.Text)],
             FirstView.Replace("body->>'temperature' AS temperature\n", string.Format(number, "body->>'temperature'") + " AS temperature,\n  body->>'operator' AS operator\n")
                 .Replace("(body->>'qty')::bigint AS qty", "coalesce(body->>'quantity', body->>'qty')::bigint AS quantity"),
             $"ALTER TABLE changing ALTER COLUMN temperature TYPE numeric USING {string.Format(number, "temperature")}",
-            () => columns[6] = ("temperature", "temperature", "numeric")),
+            () => columns[6] = ("temperature", "temperature", "numeric"),
+            [.. firstRead[..4], Read.Integer("quantity", "quantity", "qty"), firstRead[5], Read.Number("temperature", "temperature"), Read.Text("operator", "operator")]),
     ];
 
+    await marten.ShipAsync("changing", firstRead);
     await ArriveAsync(0, quarter);
+    await AnalyzeAsync();
     await formbase.DeclareAndProjectAsync("changing", first);
     await kept.RunAsync(FirstView);
+    await marten.RebuildAsync("changing");
 
-    Console.WriteLine("| change | Formbase | documents + view | table + migration | what Formbase's run named |");
-    Console.WriteLine("|---|---|---|---|---|");
+    Console.WriteLine("| change | Formbase | documents + view | table + migration | Marten | what Formbase's run named |");
+    Console.WriteLine("|---|---|---|---|---|---|");
     for (var n = 0; n < changes.Length; n++)
     {
-        var (name, declaration, view, migration, code) = changes[n];
+        var (name, declaration, view, migration, code, projection) = changes[n];
         var from = quarter * (n + 1);
         await ArriveAsync(from, from + Late);
+        await AnalyzeAsync();
         var before = await formbase.ProjectAsync("changing"); // What the engine says before anybody has changed anything.
 
         var clock = Stopwatch.StartNew();
@@ -116,20 +131,30 @@ async Task ChangesAsync(int total)
         await typed.RunAsync(migration);
         code();
         var typedTook = clock.Elapsed;
+        clock.Restart();
+        if (n == 2)
+        {
+            await projected.RunAsync("DROP TABLE changing.reports"); // Marten adds and drops columns itself; a column it has to retype it leaves to a person.
+        }
+
+        await marten.ShipAsync("changing", projection);
+        await marten.RebuildAsync("changing");
+        var martenTook = clock.Elapsed;
 
         var named = string.Join(", ", before.UndeclaredFields.Select(f => $"`{f.SourceKey}` undeclared in {f.Count:N0}")
             .Concat(before.AbsentFieldCounts.Where(a => a.Value > 0).Select(a => $"`{a.Key}` absent from {a.Value:N0}")));
-        Console.WriteLine($"| {name} | {Took(formbaseTook)} | {Took(keptTook)} | {Took(typedTook)} | {named} |");
+        Console.WriteLine($"| {name} | {Took(formbaseTook)} | {Took(keptTook)} | {Took(typedTook)} | {Took(martenTook)} | {named} |");
         await ArriveAsync(from + Late, from + quarter);
     }
 
     var final = await formbase.ProjectAsync("changing");
     await kept.RunAsync("REFRESH MATERIALIZED VIEW reports");
+    await marten.CatchUpAsync("changing");
     Console.WriteLine($"\nThe last run of Formbase was `{final.Mode}`.\n");
 
-    Console.WriteLine("| after the three changes: rows with the right value · an empty one · a wrong one | Formbase | documents + view | table + migration |");
-    Console.WriteLine("|---|---|---|---|");
-    var tables = new[] { await formbase.ReadAllAsync("changing", "quantity"), await kept.ReadAllAsync("reports"), await typed.ReadAllAsync("changing") };
+    Console.WriteLine("| after the three changes: rows with the right value · an empty one · a wrong one | Formbase | documents + view | table + migration | Marten |");
+    Console.WriteLine("|---|---|---|---|---|");
+    var tables = new[] { await formbase.ReadAllAsync("changing", "quantity"), await kept.ReadAllAsync("reports"), await typed.ReadAllAsync("changing"), await projected.ReadAllAsync("changing.reports") };
     Compare("`operator`", (s, i) => (s.Operator, Reports.Operator(i)));
     Compare("`quantity`, one column", (s, i) => (s.Quantity, Reports.Quantity(i)));
     Compare("`temperature`, as a number", (s, i) => (s.Temperature, Reports.Temperature(i, Reports.Era(i, total))));
@@ -144,7 +169,7 @@ async Task ChangesAsync(int total)
         })) + " |");
 
     Console.WriteLine("\nWritten by hand, as run:\n\n```sql");
-    foreach (var (name, _, view, migration, _) in changes)
+    foreach (var (name, _, view, migration, _, _) in changes)
     {
         Console.WriteLine($"-- {name}: the view\n{view}\n-- {name}: the migration\n{migration};\n");
     }
@@ -169,10 +194,17 @@ async Task RebuildsAsync()
             ("lot", "lot", "text"), ("product", "product", "text"), ("line", "line", "text"), ("inspected_on", "inspectedOn", "date"),
             ("qty", "qty", "bigint"), ("result", "result", "text"), ("temperature", "temperature", "text"), ("operator", "operator", "text"),
         ];
+        Read[] Projection(bool note) =>
+        [
+            Read.Text("lot", "lot"), Read.Text("product", "product"), Read.Text("line", "line"), Read.Date("inspected_on", "inspectedOn"),
+            Read.Integer("qty", "qty"), Read.Text("result", "result"), Read.Text("temperature", "temperature"), Read.Text("operator", "operator"),
+            .. note ? [Read.Text("note", "note")] : Array.Empty<Read>(),
+        ];
+        await marten.ShipAsync(form, Projection(false));
         var empty = await SizesAsync();
 
-        // Written in turns, a batch each, so that a slower minute of the machine falls on all three.
-        var took = new TimeSpan[3];
+        // Written in turns, a batch each, so that a slower minute of the machine falls on all four.
+        var took = new TimeSpan[4];
         async Task WriteAsync(int from, int to)
         {
             for (var at = from; at < to; at += Batch)
@@ -181,11 +213,13 @@ async Task RebuildsAsync()
                 took[0] += await TimeAsync(() => formbase.AcceptAsync(form, batch));
                 took[1] += await TimeAsync(() => kept.KeepAsync(form, batch));
                 took[2] += await TimeAsync(() => typed.InsertAsync(form, batch, mapping));
+                took[3] += await TimeAsync(() => marten.AppendAsync(form, batch));
             }
         }
 
         await WriteAsync(0, size);
         var stored = await SizesAsync();
+        await AnalyzeAsync();
 
         FieldHint[] Declaration(bool note) =>
         [
@@ -198,13 +232,14 @@ async Task RebuildsAsync()
         string View(bool note) =>
             $"CREATE MATERIALIZED VIEW {form}_reports AS {Select(note)}; CREATE UNIQUE INDEX ON {form}_reports (id); CREATE INDEX ON {form}_reports (product)";
 
-        var firstBuild = new[] { await TimeAsync(() => formbase.DeclareAndProjectAsync(form, Declaration(false))), await TimeAsync(() => kept.RunAsync(View(false))) };
-        var projected = await SizesAsync();
+        var firstBuild = new[] { await TimeAsync(() => formbase.DeclareAndProjectAsync(form, Declaration(false))), await TimeAsync(() => kept.RunAsync(View(false))), await TimeAsync(() => marten.RebuildAsync(form)) };
+        var withTable = await SizesAsync();
         await kept.RunAsync($"CREATE VIEW {form}_plain AS {Select(false)}; ANALYZE {form}; ANALYZE {form}_reports");
         await typed.RunAsync($"ANALYZE {form}");
+        await projected.RunAsync($"ANALYZE {form}.reports");
 
         long Bytes(long[] now, long[] then, int way) => (now[way] - then[way]) / size;
-        written.Add($"| {size:N0} | {size / took[0].TotalSeconds:N0} | {size / took[1].TotalSeconds:N0} | {size / took[2].TotalSeconds:N0} | {Bytes(stored, empty, 0):N0} + {Bytes(projected, stored, 0):N0} B | {Bytes(stored, empty, 1):N0} + {Bytes(projected, stored, 1):N0} B | {Bytes(stored, empty, 2):N0} B |");
+        written.Add($"| {size:N0} | {size / took[0].TotalSeconds:N0} | {size / took[1].TotalSeconds:N0} | {size / took[2].TotalSeconds:N0} | {size / took[3].TotalSeconds:N0} | {Bytes(stored, empty, 0):N0} + {Bytes(withTable, stored, 0):N0} B | {Bytes(stored, empty, 1):N0} + {Bytes(withTable, stored, 1):N0} B | {Bytes(stored, empty, 2):N0} B | {Bytes(stored, empty, 3):N0} + {Bytes(withTable, stored, 3):N0} B |");
 
         // Reads, with the table as it was first built.
         var product = 0;
@@ -216,11 +251,13 @@ async Task RebuildsAsync()
             [
                 () => formbase.OfProductAsync(form, Next()), () => kept.CountRowsAsync(string.Format(ofProduct, $"{form}_reports"), Next()),
                 () => kept.CountRowsAsync(string.Format(ofProduct, $"{form}_plain"), Next()), () => typed.CountRowsAsync(string.Format(ofProduct, form), Next()),
+                () => projected.CountRowsAsync(string.Format(ofProduct, $"{form}.reports"), Next()),
             ]),
             ("average quantity per line", 10,
             [
                 () => formbase.PerLineAsync(form), () => kept.CountRowsAsync(string.Format(perLine, $"{form}_reports")),
                 () => kept.CountRowsAsync(string.Format(perLine, $"{form}_plain")), () => typed.CountRowsAsync(string.Format(perLine, form)),
+                () => projected.CountRowsAsync(string.Format(perLine, $"{form}.reports")),
             ]),
         })
         {
@@ -237,34 +274,40 @@ async Task RebuildsAsync()
         }
 
         // The declaration and the view change by one field each round, so each round builds the whole table.
-        var again = new[] { new List<TimeSpan>(), new List<TimeSpan>() };
+        var again = new[] { new List<TimeSpan>(), new List<TimeSpan>(), new List<TimeSpan>() };
         for (var round = 0; round < (size >= 1_000_000 ? 1 : Rounds); round++)
         {
             var note = round % 2 == 0;
             again[0].Add(await TimeAsync(() => formbase.DeclareAndProjectAsync(form, Declaration(note))));
             again[1].Add(await TimeAsync(() => kept.RunAsync($"DROP MATERIALIZED VIEW {form}_reports; {View(note)}")));
+            again[2].Add(await TimeAsync(async () =>
+            {
+                await marten.ShipAsync(form, Projection(note));
+                await marten.RebuildAsync(form);
+            }));
         }
 
-        var forward = new[] { new List<TimeSpan>(), new List<TimeSpan>() };
+        var forward = new[] { new List<TimeSpan>(), new List<TimeSpan>(), new List<TimeSpan>() };
         for (var round = 0; round < Rounds; round++)
         {
             await WriteAsync(size + (round * Batch), size + ((round + 1) * Batch));
             forward[0].Add(await TimeAsync(() => formbase.ProjectAsync(form)));
             forward[1].Add(await TimeAsync(() => kept.RunAsync($"REFRESH MATERIALIZED VIEW {form}_reports")));
+            forward[2].Add(await TimeAsync(() => marten.CatchUpAsync(form)));
         }
 
-        built.Add($"| {size:N0} | {Took(firstBuild[0])} | {Took(firstBuild[1])} | {Range(again[0])} | {Range(again[1])} | {Range(forward[0])} | {Range(forward[1])} |");
+        built.Add($"| {size:N0} | {Took(firstBuild[0])} | {Took(firstBuild[1])} | {Took(firstBuild[2])} | {Range(again[0])} | {Range(again[1])} | {Range(again[2])} | {Range(forward[0])} | {Range(forward[1])} | {Range(forward[2])} |");
         Console.Error.WriteLine($"{size:N0} done");
     }
 
     Console.WriteLine("\n## Building the table again\n");
-    Console.WriteLine("| reports | first build: Formbase | first build: view | after a changed field: Formbase | after a changed field: view | after 1,000 more reports: Formbase | after 1,000 more reports: view |\n|---|---|---|---|---|---|---|");
+    Console.WriteLine("| reports | first build: Formbase | first build: view | first build: Marten | after a changed field: Formbase | after a changed field: view | after a changed field: Marten | after 1,000 more reports: Formbase | after 1,000 more reports: view | after 1,000 more reports: Marten |\n|---|---|---|---|---|---|---|---|---|---|");
     built.ForEach(Console.WriteLine);
     Console.WriteLine("\n## Writing, 1,000 reports at a time, and what is kept per report\n");
-    Console.WriteLine("| reports | per second: Formbase | documents | typed table | kept: Formbase, documents + table | documents + view | typed table |\n|---|---|---|---|---|---|---|");
+    Console.WriteLine("| reports | per second: Formbase | documents | typed table | Marten | kept: Formbase, documents + table | documents + view | typed table | Marten, events + table |\n|---|---|---|---|---|---|---|---|---|");
     written.ForEach(Console.WriteLine);
     Console.WriteLine("\n## Reading\n");
-    Console.WriteLine("| reports | question | Formbase | materialized view | plain view | typed table |\n|---|---|---|---|---|---|");
+    Console.WriteLine("| reports | question | Formbase | materialized view | plain view | typed table | Marten |\n|---|---|---|---|---|---|---|");
     read.ForEach(Console.WriteLine);
 }
 
@@ -274,16 +317,18 @@ async Task SingleWritesAsync()
 {
     await kept.RunAsync("CREATE TABLE single (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, received_at timestamptz NOT NULL DEFAULT now(), body jsonb NOT NULL)");
     await typed.RunAsync("CREATE TABLE single (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, received_at timestamptz NOT NULL DEFAULT now(), lot text, product text, qty bigint); CREATE INDEX ON single (product)");
-    var samples = new[] { new List<TimeSpan>(), new List<TimeSpan>(), new List<TimeSpan>() };
+    await marten.ShipAsync("single", Read.Text("lot", "lot"), Read.Text("product", "product"), Read.Integer("qty", "qty"));
+    var samples = new[] { new List<TimeSpan>(), new List<TimeSpan>(), new List<TimeSpan>(), new List<TimeSpan>() };
     for (var i = 0; i < 3000; i++)
     {
         var json = Reports.Json(i, 0);
         samples[0].Add(await TimeAsync(() => formbase.AcceptAsync("single", json)));
         samples[1].Add(await TimeAsync(() => kept.KeepAsync("single", [json])));
         samples[2].Add(await TimeAsync(() => typed.InsertAsync("single", [json], ("lot", "lot", "text"), ("product", "product", "text"), ("qty", "qty", "bigint"))));
+        samples[3].Add(await TimeAsync(() => marten.AppendAsync("single", [json])));
     }
 
-    Console.WriteLine("\n## One report at a time (p50 · p95)\n\n| Formbase | documents | typed table |\n|---|---|---|");
+    Console.WriteLine("\n## One report at a time (p50 · p95)\n\n| Formbase | documents | typed table | Marten |\n|---|---|---|---|");
     Console.WriteLine("| " + string.Join(" | ", samples.Select(s => { s.Sort(); return $"{s[s.Count / 2].TotalMilliseconds:0.00} · {s[s.Count * 95 / 100].TotalMilliseconds:0.00} ms"; })) + " |");
 }
 
@@ -292,8 +337,12 @@ async Task WarmUpAsync()
     var batch = Enumerable.Range(0, Batch).Select(i => Reports.Json(i, 0)).ToArray();
     await kept.RunAsync("CREATE TABLE warm (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body jsonb NOT NULL)");
     await typed.RunAsync("CREATE TABLE warm (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, lot text, product text)");
+    Read[] few = [Read.Text("lot", "lot"), Read.Text("product", "product")];
     for (var n = 0; n < 5; n++)
     {
+        await marten.ShipAsync("warm", n % 2 == 0 ? few : [.. few, Read.Text("line", "line")]);
+        await marten.AppendAsync("warm", batch);
+        await marten.RebuildAsync("warm");
         await formbase.AcceptAsync("warm", batch);
         await kept.KeepAsync("warm", batch);
         await typed.InsertAsync("warm", batch, ("lot", "lot", "text"), ("product", "product", "text"));
@@ -304,7 +353,18 @@ async Task WarmUpAsync()
     }
 }
 
-// Formbase keeps the documents in one database and the table in MorphDB's; the other two have one each.
+// PostgreSQL plans by statistics it gathers on its own a minute or so after a load. Building a table before that measures the wait, not the way:
+// one of them took several times its usual time.
+async Task AnalyzeAsync()
+{
+    foreach (var database in new[] { "formbase", "morphdb", "kept", "typed", "marten" })
+    {
+        await using var one = new SqlWay(Connection(database, "postgres"));
+        await one.RunAsync("ANALYZE");
+    }
+}
+
+// Formbase keeps the documents in one database and the table in MorphDB's; the others have one each.
 async Task<long[]> SizesAsync()
 {
     await kept.RunAsync("CHECKPOINT");
@@ -313,6 +373,7 @@ async Task<long[]> SizesAsync()
         await kept.ScalarAsync("SELECT pg_database_size('formbase') + pg_database_size('morphdb')"),
         await kept.ScalarAsync("SELECT pg_database_size('kept')"),
         await kept.ScalarAsync("SELECT pg_database_size('typed')"),
+        await kept.ScalarAsync("SELECT pg_database_size('marten')"),
     ];
 }
 

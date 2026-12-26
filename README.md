@@ -472,11 +472,11 @@ depend on a neighbour staying out of reach.
 Point the host at a MorphDB you already run with `FORMBASE_MORPHDB_URL`. The project named in
 `.env` is then created on that instance, and the bundled one can come out of the file.
 
-## Measured beside doing it by hand
+## Measured beside Marten and doing it by hand
 
-[benchmarks/README.md](https://github.com/iyulab/Formbase/blob/main/benchmarks/README.md) sets Formbase beside a `jsonb` column with a hand-written view and beside a typed table with
+[benchmarks/README.md](https://github.com/iyulab/Formbase/blob/main/benchmarks/README.md) sets Formbase beside Marten, a `jsonb` column with a hand-written view, and a typed table with
 migrations: what each one still holds after a form has changed three times, how long the table takes to build again, and what
-writing and keeping cost. Formbase is ahead at keeping a large table current and at saying what a changed form left out, and behind on time and space.
+writing and keeping cost. Formbase is ahead at saying what a changed form left out and at keeping the table whole while it is built again, and behind on time.
 
 ## Building and testing
 
