@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.44.0
+
+Erased content leaves the bytes of a `Formbase.Sqlite` file, and a declared field keeps reading its documents when its sender renames it
+or starts to send its number as text. Nothing breaks: a declaration without the two new members reads and projects as before. A
+SQLite file from an earlier version needs one `VACUUM` to lose content removed before this one. `Formbase.* 0.44.0` pairs with
+MorphDB `0.46.x`, and the bundle runs `0.46.0`.
 
 ### Added
 
