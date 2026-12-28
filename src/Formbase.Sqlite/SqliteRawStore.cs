@@ -213,6 +213,7 @@ public sealed class SqliteRawStore : IRawStore
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await SqliteDatabase.EmptyLogAsync(connection).ConfigureAwait(false);
         return erased;
     }
 

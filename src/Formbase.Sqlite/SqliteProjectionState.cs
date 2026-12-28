@@ -266,6 +266,13 @@ public sealed class SqliteProjectionState : IProjectionState
 
         await InsertSkipsAsync(connection, transaction, type, addedSkips, addedFieldSkips, next, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        // What was recorded of a document may quote it; withdrawn with nothing in its place is what an erasure does here.
+        if (withdrawnDocuments.Count > 0 && addedSkips.Count == 0 && addedFieldSkips.Count == 0)
+        {
+            await SqliteDatabase.EmptyLogAsync(connection).ConfigureAwait(false);
+        }
+
         return true;
     }
 

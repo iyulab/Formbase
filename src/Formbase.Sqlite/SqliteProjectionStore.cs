@@ -289,6 +289,12 @@ public sealed class SqliteProjectionStore : IProjectionStore
             await optimize.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        // Rows taken out with nothing in their place: what an erasure does here.
+        if (removeDocuments.Count > 0 && rows.Count == 0)
+        {
+            await SqliteDatabase.EmptyLogAsync(connection).ConfigureAwait(false);
+        }
+
         return rows.Count;
     }
 

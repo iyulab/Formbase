@@ -18,6 +18,12 @@
 - `Formbase.M3L` reads M3L with `M3L.Native` 0.32.0. A model that was only inside a hidden comment (`<!-- … -->`) is no longer
   declared, and `* field: type` declares a field where it was dropped.
 
+### Fixed
+
+- `Formbase.Sqlite`: erased content stayed in the bytes of the file, in the space the erasure freed, and in its `-wal` log. Removed
+  content is now overwritten on every connection (`secure_delete`), and an erasure empties the log; a rebuild of a large table
+  takes longer for it. A file an earlier version removed content from keeps it in its free space until `VACUUM` is run on it once.
+
 ## 0.43.0
 
 The content of a stored document can be erased, a projection names the fields nothing declared reads, and the bundle runs

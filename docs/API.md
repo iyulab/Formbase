@@ -335,6 +335,11 @@ Name either `recordKey` — every document stored so far under it — or `docume
 - **The same `Idempotency-Key` stores nothing again**: `410` `/problems/document-erased`, so a sender that retries does not
   put the content back.
 - **What it does not reach** is in `notReached`, in every reply. A copy somebody already read is theirs to remove.
+- **In an application that embeds `Formbase.Sqlite`** the file is the application's own, and the content leaves its bytes too: it is
+  overwritten where it stood and the `-wal` log is emptied. Two cases are left to the application. A connection that was reading
+  while the content was erased keeps the log; erase again when it is done, or let the last connection close. And a
+  file that 0.43.0 or earlier wrote may hold removed content in its free space: run `VACUUM` and then
+  `PRAGMA wal_checkpoint(TRUNCATE)` on it once.
 
 Nothing with content under the name is `404` `/problems/no-such-document`; a retirement has no content to erase.
 

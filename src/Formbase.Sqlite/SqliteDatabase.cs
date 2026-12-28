@@ -15,6 +15,9 @@ namespace Formbase.Sqlite;
 /// the file registers <c>fb_contains</c>/<c>fb_startswith</c> (ordinal, case-insensitive — the .NET
 /// rule the in-memory store uses) and the <c>fb_decimal</c> collation (numeric order and equality for
 /// decimals kept as exact text). They are per connection in SQLite, so every connection gets them.
+/// <para>SQLite leaves removed content in the space it frees unless told otherwise. Every connection has it overwritten
+/// (<c>secure_delete</c>), so content that was erased is not in the file's bytes either. Space freed by a version before
+/// this one keeps what it held until <c>VACUUM</c> is run on the file once.</para>
 /// </remarks>
 public sealed class SqliteDatabase : IDisposable
 {
@@ -36,6 +39,14 @@ public sealed class SqliteDatabase : IDisposable
     {
         var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        // On every connection, not only the one that erases: a corrected row or a rebuilt table leaves the content in
+        // the space it frees just as an erasure does, and an erasure later has no way back to that space.
+        await using (var overwrite = connection.CreateCommand())
+        {
+            overwrite.CommandText = "PRAGMA secure_delete=ON";
+            await overwrite.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         connection.CreateFunction<string?, string?, bool?>(
             "fb_contains",
@@ -67,6 +78,27 @@ public sealed class SqliteDatabase : IDisposable
         // A value reaches the aggregate as its text — an integer as its digits, a decimal as stored.
         static (decimal Sum, long Count) Add((decimal Sum, long Count) total, string? value) =>
             value is null ? total : (total.Sum + decimal.Parse(value, NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture), total.Count + 1);
+    }
+
+    /// <summary>
+    /// Writes the log (<c>-wal</c>) into the file and empties it, so what a committed removal took out is in neither:
+    /// until then the file still holds the page as it was, and the log may hold it too. A reader or a writer on
+    /// another connection can hold the log at that moment, and then it stays until the next call that finds it free, or
+    /// until the last connection closes. Never throws for that or any other SQLite failure: the removal is committed, and
+    /// an exception would say it was not.
+    /// </summary>
+    internal static async Task EmptyLogAsync(SqliteConnection connection)
+    {
+        try
+        {
+            await using var checkpoint = connection.CreateCommand();
+            checkpoint.CommandText = "PRAGMA wal_checkpoint(TRUNCATE)";
+            await checkpoint.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (SqliteException)
+        {
+            // See the summary.
+        }
     }
 
     /// <summary>Runs <paramref name="ddl"/> once per process for <paramref name="component"/>.</summary>
