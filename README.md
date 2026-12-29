@@ -9,6 +9,8 @@ Formbase sits on top of [MorphDB](https://github.com/iyulab/MorphDB) (runtime-fl
 
 > Status: **core engine, in active development (0.x).** The raw-first intake, hint-driven projection, MorphDB adapter, and a hint-driven + LLM-backed schema proposer (`Formbase.SchemaIntelligence`, composed declared-first) are implemented and tested — all scoped to a single FormType. Cross-FormType ontology inference is out of scope here; see [Eyu](https://github.com/iyulab/Eyu). See [Roadmap](#roadmap).
 
+Background article: [Store first, decide the table later](https://research.iyulab.com/en/technology/formbase/) ([한국어](https://research.iyulab.com/technology/formbase/))
+
 ## The idea
 
 ```
