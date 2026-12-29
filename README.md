@@ -54,8 +54,9 @@ A document's life:
 ## Install
 
 Current release: **0.44.0**. Formbase projects into MorphDB over its client, so the two move
-together — **`Formbase.* 0.44.0` pairs with MorphDB `0.46.x`**. Pin the MorphDB server image to
-that line (`ghcr.io/iyulab/morphdb:0.46.1`); the compatible pair is stated with every release in
+together — **`Formbase.* 0.44.0` pairs with MorphDB `0.47.x`** (it also runs on `0.46.x`, which it
+was released against). Pin the MorphDB server image to that line
+(`ghcr.io/iyulab/morphdb:0.47.0`); the compatible pair is stated with every release in
 [CHANGELOG.md](CHANGELOG.md).
 
 Start with the core and the DI helpers, then add only the adapters you actually run:
