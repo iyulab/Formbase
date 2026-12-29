@@ -4,7 +4,7 @@
 
 ### Changed
 
-- The adapter and the bundle run MorphDB `0.47.0` (from `0.46.0`).
+- The adapter and the bundle run MorphDB `0.48.0` (from `0.46.0`).
 
 ## 0.44.0
 
