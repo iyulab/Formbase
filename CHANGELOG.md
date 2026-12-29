@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The adapter and the bundle run MorphDB `0.46.1` (from `0.46.0`).
+
 ## 0.44.0
 
 Erased content leaves the bytes of a `Formbase.Sqlite` file, and a declared field keeps reading its documents when its sender renames it
