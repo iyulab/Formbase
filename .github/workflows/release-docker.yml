@@ -41,6 +41,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       major_minor: ${{ steps.version.outputs.major_minor }}
       image: ${{ steps.version.outputs.image }}
+      created: ${{ steps.version.outputs.created }}
       already: ${{ steps.published.outputs.already }}
 
     steps:
@@ -62,6 +63,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "major_minor=$(echo "$VERSION" | cut -d. -f1,2)" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "Detected version: $VERSION, image: $IMAGE"
 
       # Every green CI run reaches this workflow, and most carry a version that is already out —
@@ -216,7 +218,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.gate.outputs.version }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
-            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.created=${{ needs.gate.outputs.created }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: linux/amd64,linux/arm64

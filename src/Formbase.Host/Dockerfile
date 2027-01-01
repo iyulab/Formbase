@@ -42,6 +42,11 @@ COPY LICENSE /licenses/
 FROM base AS final
 WORKDIR /app
 
+# The base image names itself in these labels, and an image that does not say otherwise is called "ubuntu".
+LABEL org.opencontainers.image.title="Formbase" \
+      org.opencontainers.image.description="A raw-first document engine: stores documents before their schema is designed and projects typed tables from them once it is declared" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 COPY --from=publish /app/publish .
 COPY --from=notices /licenses /licenses
 
