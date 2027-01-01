@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- The server image carries the licenses of what is in it, in `/licenses`: each NuGet package with its license and notices, each package of
+  the base image with the address of its exact source, and the texts. Its labels name the commit it was built from and its license.
+
 ### Changed
 
 - The adapter and the bundle run MorphDB `0.48.0` (from `0.46.0`).

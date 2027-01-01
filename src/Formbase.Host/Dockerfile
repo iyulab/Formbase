@@ -1,5 +1,8 @@
+# syntax=docker/dockerfile:1
 # Build context is the repository root: the host is one project among several, and restore needs the
 # solution-wide props before it can resolve any of them.
+ARG DOTNET_RUNTIME=mcr.microsoft.com/dotnet/aspnet:11.0
+
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
@@ -24,11 +27,23 @@ COPY src/ src/
 FROM build AS publish
 RUN dotnet publish src/Formbase.Host/Formbase.Host.csproj -c Release -o /app/publish /p:UseAppHost=false
 
+FROM ${DOTNET_RUNTIME} AS base
+
+# What the image has to say about the parts it is made of, read from those parts (/licenses in the image).
+FROM publish AS notices
+ARG DOTNET_RUNTIME
+ADD https://github.com/iyulab/dotnet-ci-actions.git#e776816570f8a0ced0e0be00b73e1cab23c223e3:image-notices /notices
+COPY --from=base /var/lib/dpkg/status /base/status
+COPY --from=base /usr/share/doc /base/doc
+RUN dotnet run --file /notices/notices.cs Formbase /app/publish/Formbase.Host.deps.json /licenses "$DOTNET_RUNTIME" /base
+COPY LICENSE /licenses/
+
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
+FROM base AS final
 WORKDIR /app
 
 COPY --from=publish /app/publish .
+COPY --from=notices /licenses /licenses
 
 # Switch to built-in non-root user
 USER $APP_UID
