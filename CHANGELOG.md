@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.45.0
+
+The server image carries the licenses of everything in it, and the bundle runs MorphDB `0.49.0`. Nothing breaks and no declaration
+changes. `Formbase.* 0.45.0` pairs with MorphDB `0.49.x`.
 
 ### Added
 
