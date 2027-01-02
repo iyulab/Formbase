@@ -10,7 +10,7 @@
 
 ### Changed
 
-- The adapter and the bundle run MorphDB `0.48.0` (from `0.46.0`).
+- The adapter and the bundle run MorphDB `0.49.0` (from `0.46.0`).
 
 ### Fixed
 
